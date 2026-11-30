@@ -59,7 +59,11 @@
     const summary = node('p', null, 'ssg-chart-values');
     [['sold', noun], ['free', 'Libres'], ['capacity', 'Total']].forEach(function (item, index) {
       if (index) summary.appendChild(document.createTextNode(' · '));
-      const value = node('span', item[1] + ': ' + (counts[item[0]] === null ? '—' : counts[item[0]]));
+      const count = counts[item[0]];
+      const percent = item[0] !== 'capacity' && count !== null && counts.capacity > 0
+        ? ' (' + new Intl.NumberFormat('es-ES', { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(count / counts.capacity * 100) + ' %)'
+        : '';
+      const value = node('span', item[1] + ': ' + (count === null ? '—' : count) + percent);
       value.dataset.metric = id + '-' + item[0];
       summary.appendChild(value);
     });
@@ -72,7 +76,7 @@
     svg.setAttribute('viewBox', '0 0 100 12');
     svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', title + ': ' + counts.sold + ' inscritos, ' + counts.free + ' libres, total ' + counts.capacity + '.');
+    svg.setAttribute('aria-label', title + '. ' + summary.textContent);
     const denominator = counts.sold + counts.free;
     const occupied = denominator ? counts.sold / denominator * 100 : 0;
     [[0, 100, 'ssg-chart-track'], [0, occupied, 'ssg-chart-sold'], [occupied, denominator ? 100 - occupied : 0, 'ssg-chart-free']].forEach(function (rect) {
@@ -93,7 +97,7 @@
   function render(container, rows) {
     const data = calculate(rows);
     const content = document.createDocumentFragment();
-    content.appendChild(node('p', 'Vendido = inscripción registrada en Wodbuster; no confirma el pago. Los gráficos usan la última captura indicada arriba.', 'ssg-chart-note'));
+    content.appendChild(node('p', 'Vendido = inscripción registrada en Wodbuster; no confirma el pago. Porcentajes sobre la capacidad máxima de cada gráfico. Los gráficos usan la última captura indicada arriba.', 'ssg-chart-note'));
     const legend = node('p', null, 'ssg-chart-legend');
     legend.appendChild(node('span', 'Inscrito (vendido)', 'ssg-legend-sold'));
     legend.appendChild(node('span', 'Libre', 'ssg-legend-free'));

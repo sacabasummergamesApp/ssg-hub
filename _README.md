@@ -18,6 +18,20 @@ El Hub comprueba el archivo cada minuto mientras Organización está abierta.
 **Actualizar reporte** vuelve a leer el archivo publicado; no consulta Wodbuster.
 GitHub Pages puede tardar varios minutos en desplegar una actualización.
 
+**Consultar Wodbuster ahora** solicita una captura nueva desde cualquier dispositivo,
+sin esperar los 15 minutos. Usa una aplicación independiente de Google Apps Script:
+solo recibe identificadores aleatorios y fechas, firmados con HMAC-SHA256 mediante
+una clave derivada de la clave de Organización. La clave no se publica en el código.
+El monitor comprueba la cola cada 30 segundos, agrupa solicitudes y publica el
+resultado dentro del reporte cifrado. No se abre ningún puerto a Internet.
+
+Enviar la solicitud no confirma su ejecución: el botón muestra que está pendiente
+hasta encontrar su confirmación en el reporte publicado. Indica por separado los
+fallos de consulta y la falta de confirmación tras 10 minutos. Se necesita el
+ordenador encendido, el monitor activo, sesión válida y publicación automática.
+La solicitud pendiente caduca a los 10 minutos. Reintentar una publicación o
+confirmación no vuelve a consultar Wodbuster.
+
 Si el monitor está apagado, su sesión caduca o falla la sincronización, el
 reporte conserva la última captura y muestra su fecha. Tras 20 minutos sin
 una captura actual, o si la última consulta falló, aparece un aviso.
@@ -49,8 +63,12 @@ datos personales ni se confirma el pago.
 Ambas vistas usan la misma captura, fecha y avisos de actualización.
 La capacidad desconocida se indica explícitamente y no se supone que sea cero.
 Los gráficos se vacían al cerrar Organización.
+Las cifras de inscritos y libres incluyen su porcentaje sobre la capacidad,
+con un decimal. Sin capacidad conocida no se inventan porcentajes. Una
+sobreocupación puede superar el 100 %; las plazas libres nunca son negativas.
 
-Publica también `inscripciones-graficos.js` y `inscripciones-graficos.css` junto
+Publica también `inscripciones-graficos.js`, `inscripciones-graficos.css` e
+`inscripciones-consultas.js` junto
 a `index.html`: contienen la lógica y el estilo compartidos con el panel local,
 sin dependencias externas ni recuentos en claro.
 

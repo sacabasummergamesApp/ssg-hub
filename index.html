@@ -137,6 +137,8 @@
         <p id="enrollment-status" class="note" role="status">Abre Organización para consultar el reporte.</p>
         <p id="enrollment-sold-out" class="sold-out-alert" role="alert" hidden></p>
         <button type="button" class="btn" id="enrollment-refresh">Actualizar reporte</button>
+        <button type="button" class="btn" id="enrollment-query">Consultar Wodbuster ahora</button>
+        <p id="enrollment-query-status" class="note" role="status"></p>
         <div id="enrollment-result" hidden>
           <div class="report-tabs" role="tablist" aria-label="Vista de inscripciones">
             <button type="button" id="enrollment-list-tab" data-report-tab="list" role="tab" aria-controls="enrollment-list" aria-selected="true">Listado</button>
@@ -182,6 +184,7 @@
 </main>
 
 <script src="./inscripciones-graficos.js"></script>
+<script src="./inscripciones-consultas.js"></script>
 <script>
 /* =====================================================================
    CONFIGURACIÓN
@@ -274,6 +277,50 @@ let enrollmentPass = null;
 let enrollmentTimer = null;
 let enrollmentController = null;
 let enrollmentRequest = 0;
+let forcedQuery = null;
+let querySending = false;
+let queryTimeout = null;
+
+async function requestEnrollment() {
+  if (!enrollmentPass || $('org-content').hidden || querySending || forcedQuery) return;
+  const version = unlockVersion;
+  querySending = true;
+  $('enrollment-query').disabled = true;
+  $('enrollment-query-status').textContent = 'Enviando solicitud de consulta...';
+  try {
+    const request = await SSGRemote.request(enrollmentPass);
+    if (version !== unlockVersion) return;
+    forcedQuery = request;
+    $('enrollment-query-status').textContent = 'Solicitud enviada, pendiente de confirmación. El monitor la comprueba cada 30 segundos; después debe publicarse el reporte. Mantén el ordenador encendido y la sesión activa.';
+    queryTimeout = setTimeout(function () {
+      if (version !== unlockVersion || !forcedQuery) return;
+      forcedQuery = null;
+      $('enrollment-query').disabled = false;
+      $('enrollment-query-status').textContent = 'No se ha confirmado la consulta en 10 minutos. Comprueba el monitor y la publicación; no se garantiza que la solicitud llegara a ejecutarse.';
+    }, 10 * 60000);
+  } catch (error) {
+    if (version !== unlockVersion) return;
+    $('enrollment-query-status').textContent = 'No se pudo enviar la solicitud. Comprueba la conexión y vuelve a intentarlo.';
+    $('enrollment-query').disabled = false;
+  } finally {
+    if (version === unlockVersion) querySending = false;
+  }
+}
+
+function confirmEnrollmentQuery(report) {
+  if (!forcedQuery || !Array.isArray(report.refreshRequests)) return;
+  const result = report.refreshRequests.find(function (r) {
+    return r && r.id === forcedQuery.id && r.issuedAt === forcedQuery.issuedAt &&
+      Number.isFinite(Date.parse(r.finishedAt)) && ['completed', 'failed'].includes(r.status);
+  });
+  if (!result) return;
+  clearTimeout(queryTimeout);
+  forcedQuery = null;
+  $('enrollment-query').disabled = false;
+  $('enrollment-query-status').textContent = result.status === 'completed'
+    ? 'Consulta realizada y reporte publicado: ' + new Date(result.finishedAt).toLocaleString('es-ES') + '.'
+    : 'El monitor recibió la solicitud, pero no pudo consultar Wodbuster. Revisa su sesión; se conserva la última captura válida.';
+}
 
 function validateEnrollment(report) {
   if (!report || report.version !== 1 || report.competitionId !== 4583 ||
@@ -320,6 +367,7 @@ async function refreshEnrollment() {
     if (envelope.version !== 1 || typeof envelope.blob !== 'string') throw new Error('invalidreport');
     const report = validateEnrollment(await decryptJson(envelope.blob, enrollmentPass));
     if (version !== unlockVersion || request !== enrollmentRequest) return;
+    confirmEnrollmentQuery(report);
     const body = $('enrollment-rows');
     body.replaceChildren();
     function append(values, soldOut) {
@@ -372,6 +420,11 @@ async function refreshEnrollment() {
 }
 
 function stopEnrollment() {
+  forcedQuery = null;
+  querySending = false;
+  clearTimeout(queryTimeout);
+  $('enrollment-query-status').textContent = '';
+  $('enrollment-query').disabled = !SSGRemote.url;
   enrollmentPass = null;
   enrollmentRequest++;
   clearInterval(enrollmentTimer);
@@ -510,6 +563,7 @@ $('org-form').addEventListener('submit', function (ev) {
 });
 $('org-lock-btn').addEventListener('click', lockOrg);
 $('enrollment-refresh').addEventListener('click', refreshEnrollment);
+$('enrollment-query').addEventListener('click', requestEnrollment);
 const enrollmentTabs = SSGCharts.setupTabs($('enrollment-result'));
 $('cfg-go').addEventListener('click', generate);
 $('cfg-copy').addEventListener('click', copyOut);
