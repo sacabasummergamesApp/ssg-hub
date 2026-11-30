@@ -38,6 +38,22 @@ Los avisos son exclusivamente visuales en el Hub y el panel local.
 Se ha retirado la activación de notificaciones de escritorio, bloqueadas por
 el administrador. No se solicitan permisos de notificación ni se envían correos.
 
+### Gráficos
+
+La pestaña **Gráficos**, junto a **Listado**, compara equipos inscritos (vendidos)
+y plazas libres por categoría y en total. También muestra mujeres y hombres
+inscritos frente a sus plazas libres, calculados por equipos: femeninos = 2
+mujeres, masculinos = 2 hombres, mixtos = 1 mujer y 1 hombre. No se consultan
+datos personales ni se confirma el pago.
+
+Ambas vistas usan la misma captura, fecha y avisos de actualización.
+La capacidad desconocida se indica explícitamente y no se supone que sea cero.
+Los gráficos se vacían al cerrar Organización.
+
+Publica también `inscripciones-graficos.js` y `inscripciones-graficos.css` junto
+a `index.html`: contienen la lógica y el estilo compartidos con el panel local,
+sin dependencias externas ni recuentos en claro.
+
 Los recuentos solo se muestran tras descifrar correctamente Organización.
 Al cerrar la sección se vacían la tabla y la clave del reporte en memoria, y se
 cancelan sus consultas. La opción de recordar la clave mantiene su comportamiento
