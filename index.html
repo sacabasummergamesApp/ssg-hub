@@ -100,6 +100,8 @@
   .enrollment table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .enrollment th, .enrollment td { padding: 10px 6px; border-bottom: 1px solid var(--border); text-align: left; }
   .enrollment caption { text-align: left; padding-bottom: 10px; color: var(--muted); }
+  .sold-out { background: rgba(200, 30, 50, .12); font-weight: 700; }
+  .sold-out-alert { background: #7a1020; color: #fff; padding: 12px; border-radius: 10px; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -132,11 +134,12 @@
       <section class="enrollment" aria-labelledby="enrollment-heading">
         <h2 id="enrollment-heading">Estado de las inscripciones</h2>
         <p id="enrollment-status" class="note" role="status">Abre Organización para consultar el reporte.</p>
+        <p id="enrollment-sold-out" class="sold-out-alert" role="alert" hidden></p>
         <button type="button" class="btn" id="enrollment-refresh">Actualizar reporte</button>
         <div class="enrollment-scroll" id="enrollment-result" hidden>
           <table>
             <caption id="enrollment-date"></caption>
-            <thead><tr><th scope="col">Categoría</th><th scope="col">Equipos</th><th scope="col">Atletas</th><th scope="col">Cambio equipos</th></tr></thead>
+            <thead><tr><th scope="col">Categoría</th><th scope="col">Equipos / Máx.</th><th scope="col">Libres</th><th scope="col">Estado</th><th scope="col">Atletas</th><th scope="col">Cambio equipos</th></tr></thead>
             <tbody id="enrollment-rows"></tbody>
           </table>
           <p class="sub">Variación respecto a la captura válida anterior. No confirma el estado del pago.</p>
@@ -271,7 +274,8 @@ function validateEnrollment(report) {
   function validRow(row) {
     return row && typeof row.id === 'string' && typeof row.name === 'string' &&
       Number.isSafeInteger(row.teams) && row.teams >= 0 &&
-      Number.isSafeInteger(row.athletes) && row.athletes === row.teams * 2;
+      Number.isSafeInteger(row.athletes) && row.athletes === row.teams * 2 &&
+      (row.maxTeams == null || (Number.isSafeInteger(row.maxTeams) && row.maxTeams > 0));
   }
   report.rows.forEach(function (row) {
     if (!validRow(row) || ids.has(row.id)) throw new Error('invalidreport');
@@ -307,8 +311,9 @@ async function refreshEnrollment() {
     if (version !== unlockVersion || request !== enrollmentRequest) return;
     const body = $('enrollment-rows');
     body.replaceChildren();
-    function append(values) {
+    function append(values, soldOut) {
       const tr = document.createElement('tr');
+      if (soldOut) tr.className = 'sold-out';
       values.forEach(function (value) {
         const td = document.createElement('td');
         td.textContent = String(value);
@@ -316,13 +321,26 @@ async function refreshEnrollment() {
       });
       body.appendChild(tr);
     }
+    const soldOutNames = [];
     report.rows.forEach(function (row) {
       const previous = report.previousRows && report.previousRows.find(function (old) { return old.id === row.id; });
       const delta = previous ? row.teams - previous.teams : null;
-      append([row.name, row.teams, row.athletes, delta === null ? '—' : (delta > 0 ? '+' : '') + delta]);
+      const known = row.maxTeams != null;
+      const soldOut = known && row.teams >= row.maxTeams;
+      if (soldOut) soldOutNames.push(row.name);
+      append([row.name, row.teams + ' / ' + (known ? row.maxTeams : '—'),
+        known ? Math.max(0, row.maxTeams - row.teams) : '—',
+        known ? soldOut ? 'SOLD OUT' : 'Disponible' : 'Sin capacidad',
+        row.athletes, delta === null ? '—' : (delta > 0 ? '+' : '') + delta], soldOut);
     });
-    append(['TOTAL', report.rows.reduce(function (n, row) { return n + row.teams; }, 0),
-      report.rows.reduce(function (n, row) { return n + row.athletes; }, 0), '']);
+    const capacityKnown = report.rows.every(function (row) { return row.maxTeams != null; });
+    const teams = report.rows.reduce(function (n, row) { return n + row.teams; }, 0);
+    const maximum = capacityKnown ? report.rows.reduce(function (n, row) { return n + row.maxTeams; }, 0) : null;
+    append(['TOTAL', teams + ' / ' + (capacityKnown ? maximum : '—'),
+      capacityKnown ? report.rows.reduce(function (n, row) { return n + Math.max(0, row.maxTeams - row.teams); }, 0) : '—',
+      '', report.rows.reduce(function (n, row) { return n + row.athletes; }, 0), '']);
+    $('enrollment-sold-out').textContent = soldOutNames.length ? 'SOLD OUT en la última captura: ' + soldOutNames.join(', ') : '';
+    $('enrollment-sold-out').hidden = !soldOutNames.length;
     const captured = new Date(report.at);
     $('enrollment-date').textContent = 'Última captura válida: ' + captured.toLocaleString('es-ES');
     const stale = Date.now() - captured.getTime() > 20 * 60000 || captured.getTime() - Date.now() > 5 * 60000;
@@ -351,6 +369,8 @@ function stopEnrollment() {
   $('enrollment-rows').replaceChildren();
   $('enrollment-date').textContent = '';
   $('enrollment-result').hidden = true;
+  $('enrollment-sold-out').hidden = true;
+  $('enrollment-sold-out').textContent = '';
   $('enrollment-status').textContent = 'Abre Organización para consultar el reporte.';
 }
 
