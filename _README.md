@@ -34,11 +34,9 @@ Los límites se actualizan en cada consulta; no se guardan capturas parciales
 si falla alguna de las dos páginas. Los reportes antiguos sin límites muestran
 **Sin capacidad**, no una disponibilidad supuesta.
 
-Los avisos de escritorio se activan en el panel local del monitor con permiso
-del navegador y necesitan mantener ese panel abierto. Se genera un evento al
-agotarse cada categoría, no en cada consulta, y otro si vuelve a agotarse tras
-recuperar plazas. El Hub muestra el estado, pero no envía notificaciones push
-con el navegador cerrado.
+Los avisos son exclusivamente visuales en el Hub y el panel local.
+Se ha retirado la activación de notificaciones de escritorio, bloqueadas por
+el administrador. No se solicitan permisos de notificación ni se envían correos.
 
 Los recuentos solo se muestran tras descifrar correctamente Organización.
 Al cerrar la sección se vacían la tabla y la clave del reporte en memoria, y se
