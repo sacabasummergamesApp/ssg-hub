@@ -94,6 +94,12 @@
   #config .btn { width: 100%; margin-top: 4px; }
   .cfg-title { font-size: 17px; margin: 0 0 8px; }
   .cfg-msg { font-size: 14px; color: var(--muted); }
+  .enrollment { margin-top: 20px; }
+  .enrollment h2 { font-size: 18px; }
+  .enrollment-scroll { overflow-x: auto; }
+  .enrollment table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .enrollment th, .enrollment td { padding: 10px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+  .enrollment caption { text-align: left; padding-bottom: 10px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -123,6 +129,19 @@
     </div>
     <div id="org-content" hidden>
       <div class="grid" id="org-grid"></div>
+      <section class="enrollment" aria-labelledby="enrollment-heading">
+        <h2 id="enrollment-heading">Estado de las inscripciones</h2>
+        <p id="enrollment-status" class="note" role="status">Abre Organización para consultar el reporte.</p>
+        <button type="button" class="btn" id="enrollment-refresh">Actualizar reporte</button>
+        <div class="enrollment-scroll" id="enrollment-result" hidden>
+          <table>
+            <caption id="enrollment-date"></caption>
+            <thead><tr><th scope="col">Categoría</th><th scope="col">Equipos</th><th scope="col">Atletas</th><th scope="col">Cambio equipos</th></tr></thead>
+            <tbody id="enrollment-rows"></tbody>
+          </table>
+          <p class="sub">Variación respecto a la captura válida anterior. No confirma el estado del pago.</p>
+        </div>
+      </section>
       <button type="button" class="link-btn" id="org-lock-btn">Cerrar sección</button>
     </div>
   </section>
@@ -185,6 +204,7 @@ const $ = function (id) { return document.getElementById(id); };
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const KEY_STORE = 'ssg_org_key';
+const ENROLLMENT_URL = './inscripciones.enc.json';
 
 function ready(url) { return /^https?:\/\//i.test(url || ''); }
 
@@ -237,6 +257,102 @@ async function decryptJson(blob, pass) {
 
 /* ---------- Sección Organización ---------- */
 let unlockVersion = 0;
+let enrollmentPass = null;
+let enrollmentTimer = null;
+let enrollmentController = null;
+let enrollmentRequest = 0;
+
+function validateEnrollment(report) {
+  if (!report || report.version !== 1 || report.competitionId !== 4583 ||
+      !Number.isFinite(Date.parse(report.at)) || !Array.isArray(report.rows) || report.rows.length !== 9) {
+    throw new Error('invalidreport');
+  }
+  const ids = new Set();
+  function validRow(row) {
+    return row && typeof row.id === 'string' && typeof row.name === 'string' &&
+      Number.isSafeInteger(row.teams) && row.teams >= 0 &&
+      Number.isSafeInteger(row.athletes) && row.athletes === row.teams * 2;
+  }
+  report.rows.forEach(function (row) {
+    if (!validRow(row) || ids.has(row.id)) throw new Error('invalidreport');
+    ids.add(row.id);
+  });
+  if (report.previousRows !== null) {
+    if (!Array.isArray(report.previousRows) || report.previousRows.length !== 9 ||
+        new Set(report.previousRows.map(function (row) { return row && row.id; })).size !== 9 ||
+        report.previousRows.some(function (row) { return !validRow(row) || !ids.has(row.id); })) {
+      throw new Error('invalidreport');
+    }
+  }
+  return report;
+}
+
+async function refreshEnrollment() {
+  if (!enrollmentPass || $('org-content').hidden) return;
+  const version = unlockVersion;
+  const request = ++enrollmentRequest;
+  if (enrollmentController) enrollmentController.abort();
+  const controller = new AbortController();
+  enrollmentController = controller;
+  const timeout = setTimeout(function () { controller.abort(); }, 15000);
+  $('enrollment-status').textContent = 'Comprobando el último reporte publicado...';
+  try {
+    const url = new URL(ENROLLMENT_URL, location.href);
+    url.searchParams.set('t', String(Date.now()));
+    const response = await fetch(url.href, { cache: 'no-store', signal: controller.signal });
+    if (!response.ok) throw new Error(response.status === 404 ? 'notpublished' : 'fetchfailed');
+    const envelope = await response.json();
+    if (envelope.version !== 1 || typeof envelope.blob !== 'string') throw new Error('invalidreport');
+    const report = validateEnrollment(await decryptJson(envelope.blob, enrollmentPass));
+    if (version !== unlockVersion || request !== enrollmentRequest) return;
+    const body = $('enrollment-rows');
+    body.replaceChildren();
+    function append(values) {
+      const tr = document.createElement('tr');
+      values.forEach(function (value) {
+        const td = document.createElement('td');
+        td.textContent = String(value);
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    }
+    report.rows.forEach(function (row) {
+      const previous = report.previousRows && report.previousRows.find(function (old) { return old.id === row.id; });
+      const delta = previous ? row.teams - previous.teams : null;
+      append([row.name, row.teams, row.athletes, delta === null ? '—' : (delta > 0 ? '+' : '') + delta]);
+    });
+    append(['TOTAL', report.rows.reduce(function (n, row) { return n + row.teams; }, 0),
+      report.rows.reduce(function (n, row) { return n + row.athletes; }, 0), '']);
+    const captured = new Date(report.at);
+    $('enrollment-date').textContent = 'Última captura válida: ' + captured.toLocaleString('es-ES');
+    const stale = Date.now() - captured.getTime() > 20 * 60000 || captured.getTime() - Date.now() > 5 * 60000;
+    $('enrollment-status').textContent = stale || report.sourceError
+      ? 'ATENCIÓN: datos desactualizados o última consulta fallida. Comprueba la fecha de captura; el monitor necesita el ordenador encendido y sesión activa.'
+      : 'Último reporte publicado. El monitor consulta cada 15 minutos; la publicación puede tardar unos minutos.';
+    $('enrollment-result').hidden = false;
+  } catch (error) {
+    if (version !== unlockVersion || request !== enrollmentRequest) return;
+    $('enrollment-status').textContent = error.message === 'notpublished'
+      ? 'El monitor todavía no ha publicado ningún reporte.'
+      : 'No se pudo cargar o descifrar el reporte. Si ves una tabla anterior, puede estar desactualizada. Revisa su fecha y vuelve a intentarlo.';
+  } finally {
+    clearTimeout(timeout);
+    if (request === enrollmentRequest) enrollmentController = null;
+  }
+}
+
+function stopEnrollment() {
+  enrollmentPass = null;
+  enrollmentRequest++;
+  clearInterval(enrollmentTimer);
+  enrollmentTimer = null;
+  if (enrollmentController) enrollmentController.abort();
+  enrollmentController = null;
+  $('enrollment-rows').replaceChildren();
+  $('enrollment-date').textContent = '';
+  $('enrollment-result').hidden = true;
+  $('enrollment-status').textContent = 'Abre Organización para consultar el reporte.';
+}
 
 async function unlockOrg(pass, remember, silent) {
   const version = ++unlockVersion;
@@ -254,6 +370,10 @@ async function unlockOrg(pass, remember, silent) {
     $('org-lock').hidden = true;
     $('org-content').hidden = false;
     if (remember) store(KEY_STORE, pass.trim());
+    stopEnrollment();
+    enrollmentPass = pass.trim();
+    refreshEnrollment();
+    enrollmentTimer = setInterval(refreshEnrollment, 60000);
     return true;
   } catch (e) {
     if (version !== unlockVersion) return false;
@@ -269,6 +389,7 @@ async function unlockOrg(pass, remember, silent) {
 
 function lockOrg() {
   unlockVersion++;
+  stopEnrollment();
   $('org-grid').innerHTML = '';
   $('org-content').hidden = true;
   $('org-lock').hidden = false;
@@ -354,6 +475,7 @@ $('org-form').addEventListener('submit', function (ev) {
   unlockOrg($('org-key').value, $('org-remember').checked, false);
 });
 $('org-lock-btn').addEventListener('click', lockOrg);
+$('enrollment-refresh').addEventListener('click', refreshEnrollment);
 $('cfg-go').addEventListener('click', generate);
 $('cfg-copy').addEventListener('click', copyOut);
 window.addEventListener('hashchange', applyHash);
