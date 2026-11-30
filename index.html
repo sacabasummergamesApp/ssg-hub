@@ -409,13 +409,14 @@ async function refreshEnrollment() {
     $('enrollment-sold-out').hidden = !soldOutNames.length;
     const captured = new Date(report.at);
     $('enrollment-date').textContent = 'Última captura válida: ' + captured.toLocaleString('es-ES');
-    SSGCharts.render($('enrollment-charts'), report.rows);
+    enrollmentCharts.update(report.rows);
     enrollmentStatistics.update(report.statistics);
     const stale = Date.now() - captured.getTime() > 20 * 60000 || captured.getTime() - Date.now() > 5 * 60000;
     $('enrollment-status').textContent = stale || report.sourceError
       ? 'ATENCIÓN: datos desactualizados o última consulta fallida. Comprueba la fecha de captura; el monitor necesita el ordenador encendido y sesión activa.'
       : 'Último reporte publicado. El monitor consulta cada 15 minutos; la publicación puede tardar unos minutos.';
     $('enrollment-result').hidden = false;
+    refreshEnrollmentViews();
   } catch (error) {
     if (version !== unlockVersion || request !== enrollmentRequest) return;
     $('enrollment-status').textContent = error.message === 'notpublished'
@@ -440,7 +441,7 @@ function stopEnrollment() {
   if (enrollmentController) enrollmentController.abort();
   enrollmentController = null;
   $('enrollment-rows').replaceChildren();
-  $('enrollment-charts').replaceChildren();
+  enrollmentCharts.clear();
   enrollmentStatistics.clear();
   enrollmentTabs('list');
   $('enrollment-date').textContent = '';
@@ -503,6 +504,7 @@ async function showTab(which) {
     const saved = load(KEY_STORE);
     if (saved && !(await unlockOrg(saved, false, true))) store(KEY_STORE, null);
   }
+  if (!part) refreshEnrollmentViews();
 }
 
 /* ---------- Herramienta de configuración (#configurar) ---------- */
@@ -573,8 +575,15 @@ $('org-form').addEventListener('submit', function (ev) {
 $('org-lock-btn').addEventListener('click', lockOrg);
 $('enrollment-refresh').addEventListener('click', refreshEnrollment);
 $('enrollment-query').addEventListener('click', requestEnrollment);
-const enrollmentTabs = SSGCharts.setupTabs($('enrollment-result'));
+const enrollmentCharts = SSGCharts.setupView($('enrollment-charts'), function (rows) {
+  SSGCharts.render($('enrollment-charts'), rows);
+});
 const enrollmentStatistics = SSGStatistics.setup($('enrollment-statistics'));
+function refreshEnrollmentViews() {
+  enrollmentCharts.refresh();
+  enrollmentStatistics.refresh();
+}
+const enrollmentTabs = SSGCharts.setupTabs($('enrollment-result'), refreshEnrollmentViews);
 $('cfg-go').addEventListener('click', generate);
 $('cfg-copy').addEventListener('click', copyOut);
 window.addEventListener('hashchange', applyHash);

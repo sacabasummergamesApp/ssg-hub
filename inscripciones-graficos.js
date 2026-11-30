@@ -118,7 +118,35 @@
     container.replaceChildren(content);
   }
 
-  function setupTabs(root) {
+  function setupView(container, renderView) {
+    let data;
+    let signature;
+    let dirty = false;
+    function refresh() {
+      if (!dirty || container.closest('[hidden]')) return;
+      renderView(data);
+      dirty = false;
+    }
+    return {
+      update: function (value) {
+        const next = JSON.stringify(value);
+        if (next !== signature) {
+          data = value;
+          signature = next;
+          dirty = true;
+        }
+        refresh();
+      },
+      refresh: refresh,
+      clear: function () {
+        data = signature = undefined;
+        dirty = false;
+        container.replaceChildren();
+      }
+    };
+  }
+
+  function setupTabs(root, onSelect) {
     const buttons = Array.from(root.querySelectorAll('[data-report-tab]'));
     const panels = Array.from(root.querySelectorAll('[data-report-panel]'));
     function select(value) {
@@ -128,6 +156,7 @@
         button.tabIndex = selected ? 0 : -1;
       });
       panels.forEach(function (panel) { panel.hidden = panel.dataset.reportPanel !== value; });
+      if (onSelect) onSelect(value);
     }
     buttons.forEach(function (button, index) {
       button.addEventListener('click', function () { select(button.dataset.reportTab); });
@@ -147,7 +176,7 @@
     return select;
   }
 
-  const api = { calculate: calculate, render: render, setupTabs: setupTabs };
+  const api = { calculate: calculate, render: render, setupView: setupView, setupTabs: setupTabs };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else globalThis.SSGCharts = api;
 }());

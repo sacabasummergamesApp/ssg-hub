@@ -217,9 +217,11 @@
       tableWrap.appendChild(table);
       container.appendChild(tableWrap);
     }
+    const view = charts.setupView(container, function (value) { data = value; draw(); });
     return {
-      update: function (value) { data = value || null; draw(); },
-      clear: function () { data = null; grain = 'hour'; hidden.clear(); container.replaceChildren(); }
+      update: function (value) { view.update(value || null); },
+      refresh: view.refresh,
+      clear: function () { data = null; grain = 'hour'; hidden.clear(); view.clear(); }
     };
   }
   const api = { START: START, ZONE: ZONE, madridDate: madridDate, validate: validate, aggregate: aggregate, sellouts: sellouts, setup: setup };

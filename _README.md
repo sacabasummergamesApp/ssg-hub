@@ -63,6 +63,11 @@ datos personales ni se confirma el pago.
 Ambas vistas usan la misma captura, fecha y avisos de actualización.
 La capacidad desconocida se indica explícitamente y no se supone que sea cero.
 Los gráficos se vacían al cerrar Organización.
+Las barras y las estadísticas se dibujan solo al mostrar su pestaña y cuando
+cambian sus datos. Las pestañas ocultas conservan los datos nuevos pendientes;
+al volver a ellas se muestra la última captura, manteniendo los filtros.
+Esto evita redibujados innecesarios sin botones adicionales ni cambios en la
+recogida automática de inscripciones.
 Las cifras de inscritos y libres incluyen su porcentaje sobre la capacidad,
 con un decimal. Sin capacidad conocida no se inventan porcentajes. Una
 sobreocupación puede superar el 100 %; las plazas libres nunca son negativas.
