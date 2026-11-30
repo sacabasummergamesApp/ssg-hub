@@ -99,12 +99,16 @@
     if (text != null) el.textContent = text;
     return el;
   }
+  const labelFormats = new Map();
   function label(at, grain) {
-    return new Date(at).toLocaleString('es-ES', {
-      timeZone: ZONE, day: '2-digit', month: '2-digit',
-      ...(grain !== 'day' ? { hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset' } : {}),
-      ...(grain === 'exact' ? { year: 'numeric', second: '2-digit' } : {})
-    });
+    if (!labelFormats.has(grain)) {
+      labelFormats.set(grain, new Intl.DateTimeFormat('es-ES', {
+        timeZone: ZONE, day: '2-digit', month: '2-digit',
+        ...(grain !== 'day' ? { hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset' } : {}),
+        ...(grain === 'exact' ? { year: 'numeric', second: '2-digit' } : {})
+      }));
+    }
+    return labelFormats.get(grain).format(new Date(at));
   }
   function duration(ms) {
     const minutes = Math.floor(ms / 60000);
