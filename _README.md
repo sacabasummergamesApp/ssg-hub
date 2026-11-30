@@ -67,8 +67,34 @@ Las cifras de inscritos y libres incluyen su porcentaje sobre la capacidad,
 con un decimal. Sin capacidad conocida no se inventan porcentajes. Una
 sobreocupación puede superar el 100 %; las plazas libres nunca son negativas.
 
+### Estadísticas
+
+La tercera pestaña muestra líneas por categoría de **equipos inscritos netos**.
+Permite seleccionar **Horas** o **Días**, ocultar categorías y consultar el
+primer SOLD OUT observado y el tiempo transcurrido desde la apertura.
+Las bajas pueden hacer descender las líneas: no son ventas brutas ni ingresos.
+
+El inicio es **01/12/2026 a las 10:00, Europe/Madrid**. Las inscripciones
+anteriores se asignan a ese instante. Antes del inicio se muestra un aviso,
+sin inventar puntos futuros. Los días siguen el calendario de Madrid y sus
+cambios de hora; el último intervalo es parcial. El gráfico muestra totales
+acumulados netos al cierre de los intervalos, no solo altas dentro de ellos.
+
+El monitor coteja fechas de cobro/devolución con categorías mediante el capitán
+y comprueba que los movimientos expliquen los recuentos. Son fechas financieras,
+no una garantía de la hora de alta. Una asociación ambigua, movimiento ausente,
+descuadre o cambio de aforo usa la hora de captura marcada como **estimada**.
+Las bajas con transacción ya asociada conservan su categoría aunque el equipo
+desaparezca del listado. Los cobros de importe cero también son inscripciones.
+
+Si no hubo captura previa al inicio, la reconstrucción inicial se marca como
+estimada. Los fallos de Finanzas no borran los recuentos: se advierten en esta
+pestaña. El histórico no se limita a las 100 capturas del listado local.
+El historial publicado contiene solo fechas y recuentos por categoría, cifrados;
+nunca correos, nombres, importes ni identificadores de transacción.
+
 Publica también `inscripciones-graficos.js`, `inscripciones-graficos.css` e
-`inscripciones-consultas.js` junto
+`inscripciones-consultas.js`, además de `inscripciones-estadisticas.js`, junto
 a `index.html`: contienen la lógica y el estilo compartidos con el panel local,
 sin dependencias externas ni recuentos en claro.
 

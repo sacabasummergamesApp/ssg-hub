@@ -143,6 +143,7 @@
           <div class="report-tabs" role="tablist" aria-label="Vista de inscripciones">
             <button type="button" id="enrollment-list-tab" data-report-tab="list" role="tab" aria-controls="enrollment-list" aria-selected="true">Listado</button>
             <button type="button" id="enrollment-chart-tab" data-report-tab="charts" role="tab" aria-controls="enrollment-charts" aria-selected="false" tabindex="-1">Gráficos</button>
+            <button type="button" id="enrollment-statistics-tab" data-report-tab="statistics" role="tab" aria-controls="enrollment-statistics" aria-selected="false" tabindex="-1">Estadísticas</button>
           </div>
           <p id="enrollment-date" class="sub"></p>
           <div class="enrollment-scroll" id="enrollment-list" data-report-panel="list" role="tabpanel" aria-labelledby="enrollment-list-tab" tabindex="0">
@@ -154,6 +155,7 @@
           <p class="sub">Variación respecto a la captura válida anterior. No confirma el estado del pago.</p>
           </div>
           <section id="enrollment-charts" data-report-panel="charts" role="tabpanel" aria-labelledby="enrollment-chart-tab" tabindex="0" hidden></section>
+          <section id="enrollment-statistics" data-report-panel="statistics" role="tabpanel" aria-labelledby="enrollment-statistics-tab" tabindex="0" hidden></section>
         </div>
       </section>
       <button type="button" class="link-btn" id="org-lock-btn">Cerrar sección</button>
@@ -184,6 +186,7 @@
 </main>
 
 <script src="./inscripciones-graficos.js"></script>
+<script src="./inscripciones-estadisticas.js"></script>
 <script src="./inscripciones-consultas.js"></script>
 <script>
 /* =====================================================================
@@ -339,6 +342,10 @@ function validateEnrollment(report) {
     ids.add(row.id);
   });
   SSGCharts.calculate(report.rows);
+  if (report.statistics != null) {
+    SSGStatistics.validate(report.statistics);
+    if (Date.parse(report.statistics.asOf) !== Date.parse(report.at)) throw new Error('invalidstatistics');
+  }
   if (report.previousRows !== null) {
     if (!Array.isArray(report.previousRows) || report.previousRows.length !== 9 ||
         new Set(report.previousRows.map(function (row) { return row && row.id; })).size !== 9 ||
@@ -403,6 +410,7 @@ async function refreshEnrollment() {
     const captured = new Date(report.at);
     $('enrollment-date').textContent = 'Última captura válida: ' + captured.toLocaleString('es-ES');
     SSGCharts.render($('enrollment-charts'), report.rows);
+    enrollmentStatistics.update(report.statistics);
     const stale = Date.now() - captured.getTime() > 20 * 60000 || captured.getTime() - Date.now() > 5 * 60000;
     $('enrollment-status').textContent = stale || report.sourceError
       ? 'ATENCIÓN: datos desactualizados o última consulta fallida. Comprueba la fecha de captura; el monitor necesita el ordenador encendido y sesión activa.'
@@ -433,6 +441,7 @@ function stopEnrollment() {
   enrollmentController = null;
   $('enrollment-rows').replaceChildren();
   $('enrollment-charts').replaceChildren();
+  enrollmentStatistics.clear();
   enrollmentTabs('list');
   $('enrollment-date').textContent = '';
   $('enrollment-result').hidden = true;
@@ -565,6 +574,7 @@ $('org-lock-btn').addEventListener('click', lockOrg);
 $('enrollment-refresh').addEventListener('click', refreshEnrollment);
 $('enrollment-query').addEventListener('click', requestEnrollment);
 const enrollmentTabs = SSGCharts.setupTabs($('enrollment-result'));
+const enrollmentStatistics = SSGStatistics.setup($('enrollment-statistics'));
 $('cfg-go').addEventListener('click', generate);
 $('cfg-copy').addEventListener('click', copyOut);
 window.addEventListener('hashchange', applyHash);

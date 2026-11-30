@@ -1,4 +1,4 @@
-.report-tabs { display: flex; gap: 8px; margin: 16px 0; }
+.report-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
 .report-tabs button { font: inherit; min-height: 44px; padding: 8px 18px; border: 1px solid var(--border, #b8c5d4); border-radius: 9px; background: var(--off, #e8eff6); color: var(--text, #17283e); cursor: pointer; }
 .report-tabs button[aria-selected="true"] { background: var(--accent, #145680); color: var(--accent-text, #fff); font-weight: 700; }
 .ssg-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin: 12px 0; }
@@ -16,3 +16,25 @@
 .ssg-chart-legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; border: 1px solid #6b8197; }
 .ssg-legend-sold::before { background: #0876a3; }
 .ssg-legend-free::before { background: #cfdae6; }
+.ssg-stats-control { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+.ssg-stats-control select { font: inherit; padding: 8px; min-height: 44px; }
+.ssg-stats-warning { border-left: 4px solid #9a5b00; padding: 8px; font-size: 13px; }
+.ssg-stats-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 14px 0; }
+.ssg-stats-legend label { display: flex; align-items: center; gap: 6px; min-height: 44px; font-size: 13px; cursor: pointer; }
+.ssg-stats-legend input { width: 18px; height: 18px; }
+.ssg-stats-scroll { max-width: 100%; overflow-x: auto; margin: 12px 0; }
+.ssg-stats-lines { display: block; min-width: 720px; width: 100%; height: auto; }
+.ssg-stats-lines text { fill: var(--text, #17283e); font: 12px sans-serif; }
+.ssg-stats-grid { stroke: var(--border, #b8c5d4); stroke-width: 1; }
+.ssg-stats-lines polyline { stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.ssg-stats-lines circle { fill: currentColor; stroke: var(--card, #fff); stroke-width: 1; }
+.ssg-stats-lines .ssg-stats-estimated { stroke: currentColor; fill: var(--card, #fff); stroke-width: 2; }
+.ssg-series-0 { color: #006b91; }
+.ssg-series-1 { color: #a33200; }
+.ssg-series-2 { color: #6c39a5; }
+.ssg-series-3 { color: #00734a; }
+.ssg-series-4 { color: #b02668; }
+.ssg-series-5 { color: #625000; }
+.ssg-series-6 { color: #3654b5; }
+.ssg-series-7 { color: #9c350e; }
+.ssg-series-8 { color: #66576d; }
