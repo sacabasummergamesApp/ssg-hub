@@ -9,6 +9,11 @@ La sección está dentro de **Organización** y usa su misma clave para descifra
 y publica exclusivamente recuentos cifrados: equipos y atletas por categoría,
 captura anterior y hora de la captura válida.
 
+La subida del JSON se realiza automáticamente mediante el monitor local, que
+necesita acceso Git de escritura. Su clon selecciona la cuenta
+`sacabasummergamesApp` mediante una configuración local de Git Credential Manager.
+Dejar abierto el Hub no actualiza por sí solo el archivo; el monitor debe funcionar.
+
 El Hub comprueba el archivo cada minuto mientras Organización está abierta.
 **Actualizar reporte** vuelve a leer el archivo publicado; no consulta Wodbuster.
 GitHub Pages puede tardar varios minutos en desplegar una actualización.
