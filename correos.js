@@ -115,6 +115,14 @@
     '<details id="mail-invalid" class="mail-sub" hidden><summary>Ver direcciones descartadas</summary><ul id="mail-invalid-list"></ul></details>' +
     '<button type="button" class="btn mail-wide" id="mail-upload" disabled>Actualizar lista</button>' +
     '<p id="mail-list-msg" class="note" role="status" hidden></p>' +
+    '<h3>Añadir un correo</h3>' +
+    '<p class="sub">Para dar de alta a una persona suelta sin cargar un archivo. Si ya está en la lista no se duplica: ' +
+    'solo se completan los datos que escribas.</p>' +
+    '<label class="mail-label">A la lista<select id="mail-add-list"></select></label>' +
+    '<label class="mail-label">Correo<input type="email" id="mail-add-email" placeholder="correo@ejemplo.com" autocomplete="off"></label>' +
+    '<label class="mail-label">Nombre (opcional)<input type="text" id="mail-add-name" autocomplete="off" maxlength="200"></label>' +
+    '<label class="mail-label">Apellido (opcional)<input type="text" id="mail-add-surname" autocomplete="off" maxlength="200"></label>' +
+    '<button type="button" class="btn mail-wide" id="mail-add">Añadir a la lista</button>' +
     '<h3>Quitar un correo</h3>' +
     '<label class="mail-label">De la lista<select id="mail-remove-list"></select></label>' +
     '<div class="lock"><input type="email" id="mail-remove-email" placeholder="correo@ejemplo.com" aria-label="Correo a quitar">' +
@@ -189,6 +197,7 @@
     }
     fillListSelect($('mail-target'), false);
     fillListSelect($('mail-remove-list'), true);
+    fillListSelect($('mail-add-list'), false);
     Object.keys(LIST_NAMES).forEach(function (k) {
       const label = document.createElement('label');
       label.className = 'remember';
@@ -221,6 +230,7 @@
       resetUpload();
       note('mail-list-msg', '');
       $('mail-remove-email').value = '';
+      ['mail-add-email', 'mail-add-name', 'mail-add-surname'].forEach(function (id) { $(id).value = ''; });
       Object.keys(LIST_NAMES).forEach(function (k) { $('mail-pick-' + k).checked = false; });
       $('mail-from').value = FROM_NAME; $('mail-subject').value = ''; $('mail-body').value = '';
       $('mail-is-html').checked = false; $('mail-optout').checked = true;
@@ -370,6 +380,34 @@
         if (v === version) note('mail-list-msg', e.message, true);
       } finally {
         if (v === version) { busy = false; updateUpload(); update(); }
+      }
+    }
+
+    async function addContact() {
+      const email = normalize($('mail-add-email').value);
+      const list = $('mail-add-list').value;
+      if (!EMAIL_RE.test(email)) { note('mail-list-msg', 'Escribe una dirección válida.', true); $('mail-add-email').focus(); return; }
+      const fields = {};
+      const name = $('mail-add-name').value.trim();
+      const surname = $('mail-add-surname').value.trim();
+      if (name) fields.Nombre = name;
+      if (surname) fields.Apellido1 = surname;
+      const v = version;
+      $('mail-add').disabled = true;
+      note('mail-list-msg', 'Añadiendo ' + email + ' a ' + LIST_NAMES[list] + '…');
+      try {
+        const r = await call(pass, 'listUpdate', { list: list, contacts: [{ email: email, fields: fields }] });
+        if (v !== version) return;
+        ['mail-add-email', 'mail-add-name', 'mail-add-surname'].forEach(function (id) { $(id).value = ''; });
+        setLists(r.lists);
+        note('mail-list-msg', r.added ? email + ' añadido a ' + LIST_NAMES[list] + '. Total en la lista: ' + r.lists[list].count + '.'
+          : r.updated ? email + ' ya estaba en ' + LIST_NAMES[list] + '; se han actualizado sus datos.'
+          : email + ' ya estaba en ' + LIST_NAMES[list] + '; no se ha duplicado.');
+        $('mail-add-email').focus();
+      } catch (e) {
+        if (v === version) note('mail-list-msg', e.message, true);
+      } finally {
+        if (v === version) $('mail-add').disabled = false;
       }
     }
 
@@ -674,6 +712,10 @@
     $('mail-target').addEventListener('change', updateUpload);
     $('mail-upload').addEventListener('click', sendUpload);
     $('mail-remove').addEventListener('click', removeContact);
+    $('mail-add').addEventListener('click', addContact);
+    ['mail-add-email', 'mail-add-name', 'mail-add-surname'].forEach(function (id) {
+      $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addContact(); } });
+    });
     ['mail-subject', 'mail-body', 'mail-from', 'mail-cap', 'mail-start', 'mail-end', 'mail-min-delay', 'mail-max-delay'].forEach(function (id) {
       $(id).addEventListener('input', update);
     });
