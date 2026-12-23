@@ -61,6 +61,22 @@ el permiso nuevo. Si no, el Hub mostrará un error de autorización.
   como «Cualquier persona con el enlace». No subas fotos privadas ni documentos.
   Si borras una imagen de la carpeta, dejará de verse en los correos ya enviados.
 
+## Estadísticas de atletas
+
+La pestaña **Estadísticas** del Hub (necesita la clave de Organización) muestra
+repetidores frente a nuevos, ritmo de inscripción, edad, sexo, países y boxes,
+comparando cada edición con la anterior.
+
+- Los datos salen de la exportación de Wodbuster («usuarios.xlsx», hojas Atletas y
+  Usuarios). Se guardan en la pestaña **Inscripciones** de la hoja privada; el Hub
+  solo recibe recuentos, nunca correos ni nombres.
+- Se actualizan solas al usar **Actualizar lista → Atletas** con ese archivo, o desde
+  «Cargar exportación de Wodbuster» en la propia pestaña (no toca las listas de correo).
+- Cada edición empieza el 30 de mayo del año anterior. Al cargar un archivo se
+  sustituye entera la edición con más filas (así desaparecen las bajas); las filas
+  sueltas de otras ediciones se ignoran.
+- Para comparar hay que cargar una vez la exportación de la edición anterior.
+
 ## Cómo envía
 
 - Un correo por destinatario: nunca usa CC ni CCO.

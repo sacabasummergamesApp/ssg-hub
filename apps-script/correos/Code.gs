@@ -77,7 +77,8 @@ function doPost(e) {
       resume: function (p) { return setState_(p.campaignId, ['pausada'], 'enviando'); },
       cancel: cancel_, retry: retryFailed_,
       listUpdate: listUpdate_, listRemove: listRemove_,
-      footerSave: footerSave_, imageUpload: imageUpload_
+      footerSave: footerSave_, imageUpload: imageUpload_,
+      registrationsUpdate: registrationsUpdate_, stats: stats_
     };
     const handler = handlers[message.action];
     if (!handler) throw new Error('Acción desconocida.');
@@ -487,6 +488,360 @@ function listRemove_(p) {
     if (!removed) throw new Error('Ese correo no está en la lista.');
     return { removed: removed, lists: listsSummary_(ss) };
   });
+}
+
+/* =====================================================================
+   Estadísticas de atletas (inscripciones de Wodbuster por edición)
+   Los datos personales se quedan en la hoja privada "Inscripciones"; el Hub
+   solo recibe recuentos y porcentajes.
+   ===================================================================== */
+
+const REG_SHEET = 'Inscripciones';
+const REG_HEADERS = ['edicion', 'email', 'nombre', 'categoria', 'box', 'pais', 'sexo', 'nacimiento',
+  'fecha', 'equipo', 'capitan', 'actualizado'];
+const SEASON_START = '05-30';   // Desde el 30 de mayo, las inscripciones cuentan para la edición siguiente.
+const MAX_REGISTRATIONS = 6000;
+const AGE_BANDS = ['<25', '25-29', '30-34', '35-39', '40-44', '45+'];
+const LEVEL_ORDER = { Escalado: 0, Intermedio: 1, RX: 2 };
+
+function registrationsSheet_(ss) { return sheet_(ss, REG_SHEET, REG_HEADERS); }
+
+/** Edición a la que pertenece una inscripción con fecha 'yyyy-MM-ddTHH:mm'. */
+function edition_(fecha) {
+  const y = Number(fecha.slice(0, 4));
+  return String(fecha.slice(5, 10) >= SEASON_START ? y + 1 : y);
+}
+
+function normName_(s) {
+  return String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function oneLine_(s, max) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, max); }
+
+function fixCategory_(c) {
+  const k = oneLine_(c, 80).toLowerCase();
+  if (!k) return 'Sin categoría';
+  return k.split(' ').map(function (w) { return w === 'rx' ? 'RX' : w.charAt(0).toUpperCase() + w.slice(1); }).join(' ');
+}
+
+function level_(cat) {
+  const c = cat.toLowerCase();
+  return c.indexOf('rx') === 0 ? 'RX' : c.indexOf('master') === 0 ? 'Master'
+    : c.indexOf('intermedio') === 0 ? 'Intermedio' : c.indexOf('escalado') === 0 ? 'Escalado' : 'Otro';
+}
+
+function cleanRegistration_(r) {
+  if (!r || typeof r !== 'object') return null;
+  const email = normalize_(r.email);
+  const fecha = String(r.fecha || '').slice(0, 16);
+  if (!EMAIL_RE.test(email) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(fecha)) return null;
+  const birth = String(r.nacimiento || '');
+  const sexo = String(r.sexo || '');
+  return {
+    edicion: edition_(fecha), email: email, nombre: normName_(r.nombre).slice(0, 200),
+    categoria: fixCategory_(r.categoria), box: oneLine_(r.box, 120), pais: oneLine_(r.pais, 60),
+    sexo: sexo === 'Masculino' || sexo === 'Femenino' ? sexo : '',
+    nacimiento: /^\d{4}-\d{2}-\d{2}$/.test(birth) ? birth : '',
+    fecha: fecha, equipo: oneLine_(r.equipo, 40), capitan: r.capitan ? '1' : '0'
+  };
+}
+
+function readRegistrations_(sh) {
+  const values = sh.getDataRange().getValues();
+  values.shift();
+  return values.filter(function (row) { return row[0] !== '' && row[1] !== ''; }).map(function (row) {
+    const o = {};
+    REG_HEADERS.forEach(function (h, j) { o[h] = String(row[j] == null ? '' : row[j]); });
+    return o;
+  });
+}
+
+function editionsSummary_(rows) {
+  const by = {};
+  rows.forEach(function (r) {
+    const e = by[r.edicion] || (by[r.edicion] = { edicion: r.edicion, n: 0, actualizado: '' });
+    e.n++;
+    if (r.actualizado > e.actualizado) e.actualizado = r.actualizado;
+  });
+  return Object.keys(by).sort().map(function (k) { return by[k]; });
+}
+
+/**
+ * Guarda las inscripciones de una exportación de Wodbuster. La edición con más
+ * filas del archivo se sustituye entera (así desaparecen las bajas). Las pocas
+ * filas de otras ediciones (inscripciones tardías de una exportación antigua)
+ * se ignoran para no mezclar temporadas.
+ */
+function registrationsUpdate_(p) {
+  if (!Array.isArray(p.registrations) || !p.registrations.length) throw new Error('El archivo no contiene inscripciones.');
+  if (p.registrations.length > MAX_REGISTRATIONS) throw new Error('Máximo ' + MAX_REGISTRATIONS + ' inscripciones por archivo.');
+  const clean = [];
+  const seen = {};
+  let invalid = 0, duplicates = 0;
+  p.registrations.forEach(function (r) {
+    const c = cleanRegistration_(r);
+    if (!c) { invalid++; return; }
+    const key = c.edicion + '|' + c.email;
+    if (seen[key]) { duplicates++; return; }
+    seen[key] = true;
+    clean.push(c);
+  });
+  if (!clean.length) throw new Error('Ninguna inscripción válida: faltan el correo o la fecha.');
+  const counts = {};
+  clean.forEach(function (c) { counts[c.edicion] = (counts[c.edicion] || 0) + 1; });
+  const main = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] || Number(b) - Number(a); })[0];
+  return locked_(function () {
+    const ss = spreadsheet_();
+    const sh = registrationsSheet_(ss);
+    const now = new Date().toISOString();
+    const old = readRegistrations_(sh);
+    const others = [];
+    const oldMain = {};
+    old.forEach(function (r) {
+      if (r.edicion === main) oldMain[r.email] = true;
+      else others.push(r);
+    });
+    let added = 0, ignored = 0;
+    const mainRows = [];
+    clean.forEach(function (c) {
+      if (c.edicion !== main) { ignored++; return; }
+      c.actualizado = now;
+      if (!oldMain[c.email]) added++;
+      delete oldMain[c.email];
+      mainRows.push(c);
+    });
+    const removed = Object.keys(oldMain).length;
+    const all = others.concat(mainRows).sort(function (a, b) {
+      return a.edicion < b.edicion ? -1 : a.edicion > b.edicion ? 1 : a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0;
+    });
+    const last = sh.getLastRow();
+    if (last > 1) sh.getRange(2, 1, last - 1, REG_HEADERS.length).clearContent();
+    if (all.length) {
+      sh.getRange(2, 1, all.length, REG_HEADERS.length).setNumberFormat('@').setValues(all.map(function (r) {
+        return REG_HEADERS.map(function (h) { return r[h] == null ? '' : String(r[h]); });
+      }));
+    }
+    return {
+      edition: main, total: mainRows.length, added: added, removed: removed, ignored: ignored,
+      invalid: invalid, duplicates: duplicates, editions: editionsSummary_(all)
+    };
+  });
+}
+
+function stats_(p) {
+  const ss = spreadsheet_();
+  const rows = readRegistrations_(registrationsSheet_(ss));
+  return computeStats_(rows, p && p.edition ? String(p.edition) : '', Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'));
+}
+
+function dayNumber_(day) {
+  return Math.round(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10))) / 86400000);
+}
+
+function ageAt_(birth, day) {
+  if (!birth) return null;
+  let a = Number(day.slice(0, 4)) - Number(birth.slice(0, 4));
+  if (day.slice(5, 10) < birth.slice(5, 10)) a--;
+  return a >= 14 && a <= 80 ? a : null;
+}
+
+function round1_(x) { return Math.round(x * 10) / 10; }
+function pct_(n, d) { return d ? round1_(100 * n / d) : null; }
+
+function countBy_(list, fn) {
+  const out = {};
+  list.forEach(function (x) { const k = fn(x); out[k] = (out[k] || 0) + 1; });
+  return out;
+}
+
+function ranked_(counts, top) {
+  const items = Object.keys(counts).map(function (k) { return { value: k, n: counts[k] }; })
+    .sort(function (a, b) { return b.n - a.n || (a.value < b.value ? -1 : 1); });
+  if (!top || items.length <= top) return items;
+  const rest = items.slice(top - 1).reduce(function (n, x) { return n + x.n; }, 0);
+  return items.slice(0, top - 1).concat([{ value: 'Otros', n: rest, other: true }]);
+}
+
+/** Una edición lista para comparar: una fila por correo, sexo deducido cuando falta. */
+function season_(rows) {
+  const seen = {};
+  const list = rows.filter(function (r) {
+    if (seen[r.email]) return false;
+    seen[r.email] = true;
+    return true;
+  }).map(function (r) {
+    return Object.assign({}, r, { day: r.fecha.slice(0, 10), sexSource: r.sexo ? 'perfil' : '' });
+  });
+  const byTeam = {};
+  list.forEach(function (x) { (byTeam[x.equipo] = byTeam[x.equipo] || []).push(x); });
+  list.forEach(function (x) {
+    if (x.sexo) return;
+    const c = x.categoria.toLowerCase();
+    if (/masculino$/.test(c)) { x.sexo = 'Masculino'; x.sexSource = 'categoría'; }
+    else if (/femenino$/.test(c)) { x.sexo = 'Femenino'; x.sexSource = 'categoría'; }
+    else if (/mixto$/.test(c) && x.equipo) {
+      const other = byTeam[x.equipo].filter(function (y) { return y !== x && y.sexSource === 'perfil'; })[0];
+      if (other) { x.sexo = other.sexo === 'Masculino' ? 'Femenino' : 'Masculino'; x.sexSource = 'pareja'; }
+    }
+  });
+  return list;
+}
+
+function ageStats_(list) {
+  const ages = [];
+  list.forEach(function (x) { const a = ageAt_(x.nacimiento, x.day); if (a !== null) ages.push(a); });
+  ages.sort(function (a, b) { return a - b; });
+  const bands = AGE_BANDS.map(function () { return 0; });
+  ages.forEach(function (a) { bands[a < 25 ? 0 : a < 30 ? 1 : a < 35 ? 2 : a < 40 ? 3 : a < 45 ? 4 : 5]++; });
+  const n = ages.length;
+  return {
+    n: n, missing: list.length - n,
+    mean: n ? round1_(ages.reduce(function (s, a) { return s + a; }, 0) / n) : null,
+    median: n ? (n % 2 ? ages[(n - 1) / 2] : (ages[n / 2 - 1] + ages[n / 2]) / 2) : null,
+    min: n ? ages[0] : null, max: n ? ages[n - 1] : null, bands: bands
+  };
+}
+
+/** Inscripciones acumuladas por día desde la apertura (primer día con 20 o más). */
+function pace_(list, untilDay) {
+  if (!list.length) return null;
+  const perDay = countBy_(list, function (x) { return x.day; });
+  const days = Object.keys(perDay).sort();
+  const opening = days.filter(function (d) { return perDay[d] >= 20; })[0] || days[0];
+  const start = dayNumber_(opening);
+  const lastIdx = dayNumber_(days[days.length - 1]) - start;
+  const end = Math.min(400, Math.max(lastIdx, untilDay ? dayNumber_(untilDay) - start : lastIdx));
+  const cumulative = [];
+  let before = 0;
+  const perIdx = {};
+  list.forEach(function (x) {
+    const i = dayNumber_(x.day) - start;
+    if (i < 0) before++; else perIdx[i] = (perIdx[i] || 0) + 1;
+  });
+  let acc = before;
+  for (let i = 0; i <= Math.max(end, 0); i++) { acc += perIdx[i] || 0; cumulative.push(acc); }
+  return { opening: opening, beforeOpening: before, firstDay: perDay[opening], cumulative: cumulative };
+}
+
+function computeStats_(rows, wanted, today) {
+  const editions = editionsSummary_(rows);
+  if (!editions.length) return { editions: [], empty: true };
+  const ed = editions.some(function (e) { return e.edicion === wanted; }) ? wanted : editions[editions.length - 1].edicion;
+  const prevEd = String(Number(ed) - 1);
+  const latest = ed === editions[editions.length - 1].edicion;
+  const cur = season_(rows.filter(function (r) { return r.edicion === ed; }));
+  const prev = season_(rows.filter(function (r) { return r.edicion === prevEd; }));
+  const hasPrev = prev.length > 0;
+
+  // Repetidores: mismo correo o, si no, mismo nombre completo (al menos dos palabras).
+  const prevByEmail = {}, prevByName = {};
+  prev.forEach(function (x) {
+    prevByEmail[x.email] = x;
+    if (x.nombre && !prevByName[x.nombre]) prevByName[x.nombre] = x;
+  });
+  const pairs = [];
+  let byEmail = 0, byName = 0;
+  cur.forEach(function (x) {
+    let p = prevByEmail[x.email];
+    if (p) byEmail++;
+    else if (x.nombre.split(' ').length >= 2 && prevByName[x.nombre]) { p = prevByName[x.nombre]; byName++; }
+    if (p) { x.repeat = true; pairs.push([p, x]); }
+  });
+  const repeat = pairs.length;
+
+  const categoryNames = Object.keys(countBy_(cur.concat(prev), function (x) { return x.categoria; })).sort();
+  const categories = categoryNames.map(function (c) {
+    const cc = cur.filter(function (x) { return x.categoria === c; });
+    const pc = prev.filter(function (x) { return x.categoria === c; }).length;
+    const r = cc.filter(function (x) { return x.repeat; }).length;
+    const kept = pairs.filter(function (pr) { return pr[0].categoria === c; }).length;
+    return { name: c, cur: cc.length, prev: pc, repeat: r, newcomers: cc.length - r, retention: pct_(kept, pc) };
+  });
+
+  const moves = { up: 0, down: 0, same: 0, master: 0, other: 0 };
+  const transitions = {};
+  let sameCategory = 0, captains = 0;
+  const teamPairs = {};
+  pairs.forEach(function (pr) {
+    const a = level_(pr[0].categoria), b = level_(pr[1].categoria);
+    const key = a + ' → ' + b;
+    transitions[key] = (transitions[key] || 0) + 1;
+    if (a === b) moves.same++;
+    else if (a === 'Master' || b === 'Master') moves.master++;
+    else if (!(a in LEVEL_ORDER) || !(b in LEVEL_ORDER)) moves.other++;
+    else if (LEVEL_ORDER[b] > LEVEL_ORDER[a]) moves.up++;
+    else moves.down++;
+    if (pr[0].categoria === pr[1].categoria) sameCategory++;
+    if (pr[1].capitan === '1') captains++;
+    const tk = pr[0].equipo + '|' + pr[1].equipo;
+    teamPairs[tk] = (teamPairs[tk] || 0) + 1;
+  });
+  const pairsTogether = Object.keys(teamPairs).filter(function (k) { return teamPairs[k] >= 2 && k.indexOf('|') > 0; }).length;
+
+  function sexOf(list) {
+    const c = countBy_(list, function (x) { return x.sexo || 'Sin dato'; });
+    return {
+      women: c.Femenino || 0, men: c.Masculino || 0, unknown: c['Sin dato'] || 0,
+      inferred: list.filter(function (x) { return x.sexSource && x.sexSource !== 'perfil'; }).length
+    };
+  }
+  function countriesOf(list) {
+    const c = countBy_(list, function (x) { return x.pais || 'Sin indicar'; });
+    return {
+      top: ranked_(c, 8), distinct: Object.keys(c).filter(function (k) { return k !== 'Sin indicar'; }).length,
+      foreign: list.filter(function (x) { return x.pais && x.pais !== 'Spain' && x.pais !== 'España'; }).length
+    };
+  }
+
+  const boxKey = function (x) { return normName_(x.box); };
+  const bc = countBy_(cur.filter(function (x) { return boxKey(x); }), boxKey);
+  const bp = countBy_(prev.filter(function (x) { return boxKey(x); }), boxKey);
+  const boxName = {};
+  cur.concat(prev).forEach(function (x) { const k = boxKey(x); if (k && !boxName[k]) boxName[k] = x.box; });
+  const boxTop = Object.keys(bc).sort(function (a, b) { return bc[b] - bc[a] || (a < b ? -1 : 1); }).slice(0, 12)
+    .map(function (k) { return { name: boxName[k], cur: bc[k], prev: bp[k] || 0 }; });
+
+  const levels = ['Escalado', 'Intermedio', 'RX', 'Master'].map(function (lv) {
+    const a = ageStats_(cur.filter(function (x) { return level_(x.categoria) === lv; }));
+    return { level: lv, mean: a.mean, n: a.n };
+  }).filter(function (x) { return x.n; });
+
+  const paceCur = pace_(cur, latest ? today : '');
+  const pacePrev = pace_(prev, '');
+  const elapsed = paceCur ? paceCur.cumulative.length - 1 : 0;
+
+  return {
+    edition: ed, previous: hasPrev ? prevEd : null, editions: editions, latest: latest,
+    totals: {
+      cur: cur.length, prev: prev.length,
+      teamsCur: Object.keys(countBy_(cur, function (x) { return x.equipo; })).length,
+      teamsPrev: Object.keys(countBy_(prev, function (x) { return x.equipo; })).length,
+      repeat: repeat, repeatByEmail: byEmail, repeatByName: byName, newcomers: cur.length - repeat,
+      repeatPct: pct_(repeat, cur.length), retention: hasPrev ? pct_(repeat, prev.length) : null,
+      pairsTogether: pairsTogether, sameCategory: sameCategory, captainsRepeat: captains
+    },
+    categories: categories,
+    moves: moves,
+    transitions: ranked_(transitions, 0).map(function (t) { return { path: t.value, n: t.n }; }),
+    sex: { cur: sexOf(cur), prev: sexOf(prev) },
+    countries: { cur: countriesOf(cur), prev: countriesOf(prev) },
+    ageBands: AGE_BANDS,
+    age: {
+      cur: ageStats_(cur), prev: ageStats_(prev),
+      newcomers: ageStats_(cur.filter(function (x) { return !x.repeat; })),
+      repeaters: ageStats_(cur.filter(function (x) { return x.repeat; })), byLevel: levels
+    },
+    boxes: {
+      cur: Object.keys(bc).length, prev: Object.keys(bp).length,
+      both: Object.keys(bc).filter(function (k) { return bp[k]; }).length,
+      newBoxes: Object.keys(bc).filter(function (k) { return !bp[k]; }).length, top: boxTop
+    },
+    pace: {
+      cur: paceCur, prev: pacePrev, elapsed: elapsed,
+      prevAtSameDay: pacePrev ? pacePrev.cumulative[Math.min(elapsed, pacePrev.cumulative.length - 1)] : null
+    }
+  };
 }
 
 /* =====================================================================

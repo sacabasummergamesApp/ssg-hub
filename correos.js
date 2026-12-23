@@ -396,6 +396,7 @@
     async function sendUpload() {
       if (!upload || !upload.contacts.length) return;
       const list = $('mail-target').value;
+      const sourceBook = workbook;
       busy = true; updateUpload(); update();
       note('mail-list-msg', 'Actualizando la lista ' + LIST_NAMES[list] + '…');
       const v = version;
@@ -409,10 +410,29 @@
           ' ya existían con datos actualizados, ' + r.unchanged + ' ya existían sin cambios' +
           (r.invalid ? ', ' + r.invalid + ' no válidos' : '') + (r.duplicates ? ', ' + r.duplicates + ' repetidos en el archivo' : '') +
           '. Total en la lista: ' + r.lists[list].count + '.');
+        if (list === 'atletas') await syncRegistrations(sourceBook, v);
       } catch (e) {
         if (v === version) note('mail-list-msg', e.message, true);
       } finally {
         if (v === version) { busy = false; updateUpload(); update(); }
+      }
+    }
+
+    /* Si el archivo de Atletas es la exportación de Wodbuster, guarda también
+       las inscripciones para la pestaña Estadísticas. */
+    async function syncRegistrations(book, v) {
+      const stats = globalThis.SSGAthleteStats;
+      if (!stats || !book) return;
+      const before = $('mail-list-msg').textContent;
+      try {
+        const regs = await stats.fromWorkbook(book);
+        if (!regs || !regs.length || v !== version) return;
+        const r = await call(pass, 'registrationsUpdate', { registrations: regs });
+        if (v !== version) return;
+        note('mail-list-msg', before + ' Estadísticas: ' + stats.describeUpdate(r));
+        document.dispatchEvent(new CustomEvent('ssg-athletes-changed'));
+      } catch (e) {
+        if (v === version) note('mail-list-msg', before + ' No se pudieron actualizar las estadísticas: ' + e.message, true);
       }
     }
 
@@ -936,6 +956,6 @@
 
   globalThis.SSGMail = {
     setup: setup, deriveSecret: deriveSecret, sign: sign, textToHtml: textToHtml, htmlToText: htmlToText, stripImages: stripImages,
-    placeholders: placeholders, fill: fill
+    placeholders: placeholders, fill: fill, call: call
   };
 }());
