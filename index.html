@@ -103,6 +103,37 @@
   .enrollment caption { text-align: left; padding-bottom: 10px; color: var(--muted); }
   .sold-out { background: rgba(200, 30, 50, .12); font-weight: 700; }
   .sold-out-alert { background: #7a1020; color: #fff; padding: 12px; border-radius: 10px; font-weight: 700; }
+
+  /* Envío de correos */
+  .mailer { margin-top: 28px; }
+  .mailer h2 { font-size: 18px; }
+  .mailer h3 { font-size: 15px; margin: 18px 0 8px; }
+  .mail-box { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 10px 14px; margin-bottom: 12px; }
+  .mail-box p { margin: 6px 0; }
+  .mail-details { margin-top: 12px; }
+  .mail-details[open] { padding-bottom: 14px; }
+  .mail-sub { margin: 8px 0; padding: 0 10px; }
+  .mail-sub ul { font-size: 13px; color: var(--muted); padding-left: 18px; }
+  .mail-label { display: block; font-size: 14px; color: var(--muted); margin: 10px 0; }
+  .mail-label input, .mail-label select {
+    display: block; width: 100%; margin-top: 4px; min-height: 44px; border: 1px solid var(--border); border-radius: 12px;
+    background: var(--card); color: var(--text); font: inherit; padding: 8px 12px;
+  }
+  .mail-label input[type="file"] { padding: 10px 12px; }
+  .lock input[type="email"], .lock input[type="url"] {
+    min-height: 46px; border: 1px solid var(--border); border-radius: 12px; background: var(--card);
+    color: var(--text); font: inherit; padding: 10px 12px; min-width: 0;
+  }
+  .mail-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 0 10px; }
+  .mail-wide { width: 100%; margin-top: 8px; }
+  .mail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .mail-bar { height: 10px; background: var(--off); border-radius: 6px; overflow: hidden; margin: 8px 0; }
+  .mail-bar span { display: block; height: 100%; background: var(--accent); }
+  .mail-frame { width: 100%; height: 320px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+  .mail-lists { margin: 10px 0; }
+  .mail-list-row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+  .mail-picks .remember { margin-top: 0; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
 </style>
 </head>
 <body>
@@ -158,6 +189,7 @@
           <section id="enrollment-statistics" data-report-panel="statistics" role="tabpanel" aria-labelledby="enrollment-statistics-tab" tabindex="0" hidden></section>
         </div>
       </section>
+      <section class="mailer" id="mail-section" aria-labelledby="mail-heading"></section>
       <button type="button" class="link-btn" id="org-lock-btn">Cerrar sección</button>
     </div>
   </section>
@@ -188,6 +220,8 @@
 <script src="./inscripciones-graficos.js"></script>
 <script src="./inscripciones-estadisticas.js"></script>
 <script src="./inscripciones-consultas.js"></script>
+<script src="./correos-excel.js"></script>
+<script src="./correos.js"></script>
 <script>
 /* =====================================================================
    CONFIGURACIÓN
@@ -471,6 +505,7 @@ async function unlockOrg(pass, remember, silent) {
     if (remember) store(KEY_STORE, pass.trim());
     stopEnrollment();
     enrollmentPass = pass.trim();
+    mailer.open(enrollmentPass);
     refreshEnrollment();
     enrollmentTimer = setInterval(refreshEnrollment, 60000);
     return true;
@@ -489,6 +524,7 @@ async function unlockOrg(pass, remember, silent) {
 function lockOrg() {
   unlockVersion++;
   stopEnrollment();
+  mailer.close();
   $('org-grid').innerHTML = '';
   $('org-content').hidden = true;
   $('org-lock').hidden = false;
@@ -581,6 +617,7 @@ const enrollmentCharts = SSGCharts.setupView($('enrollment-charts'), function (r
   SSGCharts.render($('enrollment-charts'), rows);
 });
 const enrollmentStatistics = SSGStatistics.setup($('enrollment-statistics'));
+const mailer = SSGMail.setup($('mail-section'));
 function refreshEnrollmentViews() {
   enrollmentCharts.refresh();
   enrollmentStatistics.refresh();
