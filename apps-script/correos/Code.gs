@@ -1,0 +1,676 @@
+/**
+ * SSG Hub · Servicio de envío de correos
+ *
+ * Se instala en la cuenta sacabasummergames@gmail.com y envía desde el alias
+ * configurado en ALIAS, de forma paulatina, a partir de las campañas que crea
+ * la sección Organización del Hub. Las órdenes del Hub llegan firmadas con
+ * HMAC-SHA256 usando una clave derivada de la clave de Organización.
+ *
+ * Instalación: ver apps-script/correos/LEEME.md
+ */
+
+const ALIAS = 'info@sacabasummergames.com';
+const TZ = 'Europe/Madrid';
+const SHEET_NAME = 'SSG Hub · Envíos de correo';
+const MAX_RECIPIENTS = 3000;
+const MAX_TEMPLATE = 45000;          // Límite de una celda de Hojas de cálculo (50.000) con margen.
+const MAX_RUN_MS = 4.5 * 60 * 1000;  // Apps Script corta a los 6 minutos.
+const MAX_ATTEMPTS = 3;
+const TRIGGER_MINUTES = 5;
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+const CAMPAIGN_HEADERS = ['id', 'creada', 'nombre', 'estado', 'asunto', 'texto', 'html',
+  'remitente', 'responderA', 'opciones', 'total', 'enviados', 'fallidos', 'ultimoEnvio', 'nota'];
+const QUEUE_HEADERS = ['campaña', 'n', 'email', 'variables', 'estado', 'intentos', 'fecha', 'error'];
+const OPT_OUT_HEADERS = ['email', 'fecha', 'motivo'];
+const CONTACT_HEADERS = ['lista', 'email', 'campos', 'alta', 'actualizado'];
+const LISTS = { atletas: 'Atletas', colaboradores: 'Colaboradores', staff: 'Staff' };
+const MAX_FIELDS = 30;
+
+/* =====================================================================
+   Funciones para ejecutar a mano desde el editor
+   ===================================================================== */
+
+/** Ejecutar una vez tras pegar el código: concede permisos, crea la hoja y el disparador. */
+function instalar() {
+  const aliases = GmailApp.getAliases();
+  if (aliases.indexOf(ALIAS) < 0) {
+    throw new Error('La cuenta no tiene el alias ' + ALIAS + '. Alias disponibles: ' + (aliases.join(', ') || 'ninguno'));
+  }
+  const ss = spreadsheet_();
+  ensureTrigger_();
+  const secret = PropertiesService.getScriptProperties().getProperty('MAIL_SECRET');
+  Logger.log('Alias verificado: ' + ALIAS);
+  Logger.log('Hoja de control: ' + ss.getUrl());
+  Logger.log('Cupo restante hoy (método estándar): ' + MailApp.getRemainingDailyQuota());
+  Logger.log(secret ? 'Clave MAIL_SECRET configurada.' : 'FALTA la propiedad MAIL_SECRET (ver LEEME.md).');
+}
+
+/** Detiene el disparador automático (las campañas quedan como estén). */
+function desinstalarDisparador() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'procesarCola') ScriptApp.deleteTrigger(t);
+  });
+}
+
+/* =====================================================================
+   API web (la usa el Hub)
+   ===================================================================== */
+
+function doGet() {
+  return json_({ ok: true, service: 'ssg-mail', version: 1 });
+}
+
+function doPost(e) {
+  try {
+    const message = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    verify_(message);
+    const payload = message.payload ? JSON.parse(message.payload) : {};
+    const handlers = {
+      status: status_, create: create_, test: sendTest_,
+      pause: function (p) { return setState_(p.campaignId, ['enviando'], 'pausada'); },
+      resume: function (p) { return setState_(p.campaignId, ['pausada'], 'enviando'); },
+      cancel: cancel_, retry: retryFailed_,
+      listUpdate: listUpdate_, listRemove: listRemove_
+    };
+    const handler = handlers[message.action];
+    if (!handler) throw new Error('Acción desconocida.');
+    return json_({ ok: true, result: handler(payload) });
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message || err) });
+  }
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function hex_(bytes) {
+  return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+
+function verify_(m) {
+  const secret = PropertiesService.getScriptProperties().getProperty('MAIL_SECRET');
+  if (!secret) throw new Error('Servicio sin configurar: falta MAIL_SECRET.');
+  if (!m || typeof m.action !== 'string' || !/^[0-9a-f]{32}$/.test(m.id || '') ||
+      typeof m.issuedAt !== 'number' || typeof m.signature !== 'string') {
+    throw new Error('Solicitud no válida.');
+  }
+  if (Math.abs(Date.now() - m.issuedAt) > CLOCK_SKEW_MS) throw new Error('Solicitud caducada. Revisa la hora del dispositivo.');
+  const payload = typeof m.payload === 'string' ? m.payload : '';
+  const digest = hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, payload, Utilities.Charset.UTF_8));
+  const canonical = [m.action, m.id, m.issuedAt, digest].join('\n');
+  const expected = hex_(Utilities.computeHmacSha256Signature(canonical, secret, Utilities.Charset.UTF_8));
+  if (expected !== m.signature) throw new Error('Clave incorrecta.');
+  const cache = CacheService.getScriptCache();
+  if (cache.get('id_' + m.id)) throw new Error('Solicitud repetida.');
+  cache.put('id_' + m.id, '1', 21600);
+}
+
+/* =====================================================================
+   Almacenamiento en Hojas de cálculo
+   ===================================================================== */
+
+function spreadsheet_() {
+  const props = PropertiesService.getScriptProperties();
+  let id = props.getProperty('SHEET_ID');
+  let ss = null;
+  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
+  if (!ss) {
+    ss = SpreadsheetApp.create(SHEET_NAME);
+    props.setProperty('SHEET_ID', ss.getId());
+  }
+  sheet_(ss, 'Campañas', CAMPAIGN_HEADERS);
+  sheet_(ss, 'Cola', QUEUE_HEADERS);
+  sheet_(ss, 'Bajas', OPT_OUT_HEADERS);
+  sheet_(ss, 'Contactos', CONTACT_HEADERS);
+  const first = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
+  if (first && ss.getSheets().length > 4) ss.deleteSheet(first);
+  return ss;
+}
+
+function sheet_(ss, name, headers) {
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    // Texto plano: evita que Hojas convierta correos, fechas o números.
+    sh.getRange(1, 1, sh.getMaxRows(), headers.length).setNumberFormat('@');
+  }
+  return sh;
+}
+
+function readTable_(sh) {
+  const values = sh.getDataRange().getValues();
+  const headers = values.shift() || [];
+  return values.map(function (row, i) {
+    const obj = { _row: i + 2 };
+    headers.forEach(function (h, j) { obj[h] = row[j]; });
+    return obj;
+  });
+}
+
+function writeRow_(sh, rowNumber, headers, obj) {
+  sh.getRange(rowNumber, 1, 1, headers.length).setValues([headers.map(function (h) {
+    return obj[h] == null ? '' : obj[h];
+  })]);
+}
+
+function campaigns_(ss) { return readTable_(ss.getSheetByName('Campañas')); }
+
+function findCampaign_(ss, id) {
+  const c = campaigns_(ss).filter(function (x) { return String(x.id) === String(id); })[0];
+  if (!c) throw new Error('Campaña no encontrada.');
+  return c;
+}
+
+function saveCampaign_(ss, c) { writeRow_(ss.getSheetByName('Campañas'), c._row, CAMPAIGN_HEADERS, c); }
+
+function optOuts_(ss) {
+  const set = {};
+  readTable_(ss.getSheetByName('Bajas')).forEach(function (r) {
+    const e = normalize_(r.email);
+    if (e) set[e] = true;
+  });
+  return set;
+}
+
+/* =====================================================================
+   Acciones
+   ===================================================================== */
+
+const EMAIL_RE = /^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\]+\.[^\s@<>(),;:"\[\]\\]{2,}$/;
+function normalize_(email) { return String(email || '').trim().replace(/^mailto:/i, '').toLowerCase(); }
+
+function today_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
+function sentToday_() { return Number(PropertiesService.getScriptProperties().getProperty('SENT_' + today_()) || 0); }
+function addSentToday_(n) {
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('SENT_' + today_(), String(sentToday_() + n));
+}
+function quotaBlocked_() { return PropertiesService.getScriptProperties().getProperty('BLOCKED_' + today_()) === '1'; }
+function blockToday_() { PropertiesService.getScriptProperties().setProperty('BLOCKED_' + today_(), '1'); }
+
+function cleanOptions_(o) {
+  o = o || {};
+  const engine = o.engine === 'gmailapi' ? 'gmailapi' : 'gmailapp';
+  const int = function (v, min, max, def) {
+    v = Math.round(Number(v));
+    return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : def;
+  };
+  const start = int(o.windowStart, 0, 23, 9);
+  const end = int(o.windowEnd, 1, 24, 21);
+  if (end <= start) throw new Error('La franja horaria no es válida.');
+  const minDelay = int(o.minDelay, 5, 120, 20);
+  return {
+    engine: engine,
+    dailyCap: int(o.dailyCap, 1, engine === 'gmailapi' ? 450 : 100, engine === 'gmailapi' ? 400 : 95),
+    windowStart: start, windowEnd: end,
+    minDelay: minDelay, maxDelay: Math.max(minDelay, int(o.maxDelay, 5, 180, 50))
+  };
+}
+
+function create_(p) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ss = spreadsheet_();
+    if (GmailApp.getAliases().indexOf(ALIAS) < 0) throw new Error('La cuenta no tiene configurado el alias ' + ALIAS + '.');
+    const active = campaigns_(ss).filter(function (c) { return c.estado === 'enviando' || c.estado === 'pausada'; });
+    if (active.length) throw new Error('Ya hay una campaña activa o pausada ("' + active[0].nombre + '"). Termínala o cancélala antes de crear otra.');
+    const subject = String(p.subject || '').trim();
+    const text = String(p.text || '');
+    const html = String(p.html || '');
+    if (!subject || !text.trim()) throw new Error('Faltan el asunto o el texto.');
+    if (subject.length > 250 || text.length > MAX_TEMPLATE || html.length > MAX_TEMPLATE) throw new Error('El mensaje es demasiado largo.');
+    const lists = Array.isArray(p.lists) ? p.lists.filter(function (l) { return LISTS[l]; }) : [];
+    if (!lists.length) throw new Error('Elige al menos una lista de destinatarios.');
+    const options = cleanOptions_(p.options);
+    const blocked = optOuts_(ss);
+    const used = placeholders_(subject + '\n' + text + '\n' + html);
+    const seen = {};
+    const rows = [];
+    let skipped = 0;
+    readTable_(ss.getSheetByName('Contactos')).forEach(function (r) {
+      if (lists.indexOf(r.lista) < 0) return;
+      const email = normalize_(r.email);
+      if (!EMAIL_RE.test(email) || seen[email] || blocked[email]) { skipped++; return; }
+      seen[email] = true;
+      let fields = {};
+      try { fields = JSON.parse(r.campos || '{}'); } catch (e) {}
+      const vars = {};
+      used.forEach(function (k) { if (Object.prototype.hasOwnProperty.call(fields, k)) vars[k] = fields[k]; });
+      rows.push({ email: email, vars: vars });
+    });
+    if (rows.length > MAX_RECIPIENTS) throw new Error('Máximo ' + MAX_RECIPIENTS + ' destinatarios por campaña.');
+    if (!rows.length) throw new Error('Las listas elegidas no tienen destinatarios válidos (vacías, repetidos o dados de baja).');
+    const id = Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmmss') + '-' + Utilities.getUuid().slice(0, 4);
+    const queue = ss.getSheetByName('Cola');
+    const start = queue.getLastRow() + 1;
+    const block = rows.map(function (r, i) { return [id, i + 1, r.email, JSON.stringify(r.vars), 'pendiente', 0, '', '']; });
+    queue.getRange(start, 1, block.length, QUEUE_HEADERS.length).setNumberFormat('@').setValues(block);
+    const camp = ss.getSheetByName('Campañas');
+    camp.appendRow(CAMPAIGN_HEADERS.map(function (h) {
+      return {
+        id: id, creada: new Date().toISOString(),
+        nombre: (String(p.name || subject) + ' → ' + lists.map(function (l) { return LISTS[l]; }).join(' + ')).slice(0, 160), estado: 'enviando',
+        asunto: subject, texto: text, html: html, remitente: String(p.fromName || 'Sacaba Summer Games').slice(0, 80),
+        responderA: '', opciones: JSON.stringify(options), total: rows.length, enviados: 0, fallidos: 0,
+        ultimoEnvio: '', nota: skipped ? skipped + ' descartados (repetidos entre listas, inválidos o dados de baja).' : ''
+      }[h];
+    }));
+    ensureTrigger_();
+    return { campaignId: id, accepted: rows.length, skipped: skipped };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function setState_(id, from, to) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ss = spreadsheet_();
+    const c = findCampaign_(ss, id);
+    if (from.indexOf(c.estado) < 0) throw new Error('La campaña está "' + c.estado + '".');
+    c.estado = to;
+    saveCampaign_(ss, c);
+    if (to === 'enviando') ensureTrigger_();
+    return { campaignId: id, state: to };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function cancel_(p) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ss = spreadsheet_();
+    const c = findCampaign_(ss, p.campaignId);
+    if (['enviando', 'pausada'].indexOf(c.estado) < 0) throw new Error('La campaña está "' + c.estado + '".');
+    const queue = ss.getSheetByName('Cola');
+    const values = queue.getDataRange().getValues();
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][0]) === String(c.id) && values[i][4] === 'pendiente') values[i][4] = 'cancelado';
+    }
+    if (values.length > 1) queue.getRange(2, 5, values.length - 1, 1).setValues(values.slice(1).map(function (r) { return [r[4]]; }));
+    c.estado = 'cancelada';
+    saveCampaign_(ss, c);
+    return { campaignId: c.id, state: 'cancelada' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function retryFailed_(p) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ss = spreadsheet_();
+    const c = findCampaign_(ss, p.campaignId);
+    const queue = ss.getSheetByName('Cola');
+    const values = queue.getDataRange().getValues();
+    let n = 0;
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][0]) === String(c.id) && values[i][4] === 'fallido') {
+        queue.getRange(i + 1, 5, 1, 2).setValues([['pendiente', 0]]);
+        n++;
+      }
+    }
+    if (!n) throw new Error('No hay envíos fallidos que reintentar.');
+    c.fallidos = Math.max(0, Number(c.fallidos) - n);
+    c.estado = 'enviando';
+    saveCampaign_(ss, c);
+    ensureTrigger_();
+    return { campaignId: c.id, retried: n };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function status_() {
+  const ss = spreadsheet_();
+  const all = campaigns_(ss).reverse();
+  const recent = all.slice(0, 5);
+  const current = all.filter(function (c) { return c.estado === 'enviando' || c.estado === 'pausada'; })[0] || recent[0] || null;
+  let detail = null;
+  if (current) {
+    const rows = readTable_(ss.getSheetByName('Cola')).filter(function (r) { return String(r['campaña']) === String(current.id); });
+    const count = function (s) { return rows.filter(function (r) { return r.estado === s; }).length; };
+    detail = {
+      id: current.id, name: current.nombre, state: current.estado, created: current.creada, subject: current.asunto,
+      options: JSON.parse(current.opciones || '{}'), total: rows.length,
+      sent: count('enviado'), pending: count('pendiente'), failed: count('fallido'), cancelled: count('cancelado'),
+      lastSent: current.ultimoEnvio || null, note: current.nota || '',
+      failures: rows.filter(function (r) { return r.estado === 'fallido'; }).slice(0, 50)
+        .map(function (r) { return { email: r.email, error: r.error }; })
+    };
+  }
+  let aliasOk = false;
+  try { aliasOk = GmailApp.getAliases().indexOf(ALIAS) >= 0; } catch (e) {}
+  return {
+    alias: ALIAS, aliasOk: aliasOk, sheetUrl: ss.getUrl(), now: new Date().toISOString(),
+    sentToday: sentToday_(), quotaStandard: MailApp.getRemainingDailyQuota(), blockedToday: quotaBlocked_(),
+    lists: listsSummary_(ss),
+    triggerActive: ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'procesarCola'; }),
+    current: detail,
+    recent: recent.map(function (c) {
+      return { id: c.id, name: c.nombre, state: c.estado, created: c.creada, total: c.total, sent: c.enviados, failed: c.fallidos };
+    })
+  };
+}
+
+function sendTest_(p) {
+  const email = normalize_(p.to);
+  if (!EMAIL_RE.test(email)) throw new Error('Dirección de prueba no válida.');
+  const options = cleanOptions_(p.options);
+  const msg = build_({ subject: String(p.subject || ''), text: String(p.text || ''), html: String(p.html || '') }, p.vars || {});
+  send_(options.engine, email, '[PRUEBA] ' + msg.subject, msg.text, msg.html, String(p.fromName || 'Sacaba Summer Games'));
+  addSentToday_(1);
+  return { to: email };
+}
+
+/* =====================================================================
+   Listas de contactos (Atletas, Colaboradores, Staff)
+   ===================================================================== */
+
+function placeholders_(text) {
+  const out = [];
+  String(text).replace(/\{\{\s*([^{}]+?)\s*\}\}/g, function (all, key) { if (out.indexOf(key) < 0) out.push(key); return all; });
+  return out;
+}
+
+function cleanFields_(vars) {
+  const out = {};
+  Object.keys(vars || {}).slice(0, MAX_FIELDS).forEach(function (k) {
+    const key = String(k).trim().slice(0, 60);
+    if (key) out[key] = String(vars[k] == null ? '' : vars[k]).trim().slice(0, 500);
+  });
+  return out;
+}
+
+function listsSummary_(ss) {
+  const summary = {};
+  Object.keys(LISTS).forEach(function (l) { summary[l] = { name: LISTS[l], count: 0, fields: [], sample: null, updated: null }; });
+  readTable_(ss.getSheetByName('Contactos')).forEach(function (r) {
+    const s = summary[r.lista];
+    if (!s) return;
+    s.count++;
+    let fields = {};
+    try { fields = JSON.parse(r.campos || '{}'); } catch (e) {}
+    Object.keys(fields).forEach(function (k) { if (s.fields.indexOf(k) < 0) s.fields.push(k); });
+    if (!s.sample) s.sample = fields;
+    if (!s.updated || String(r.actualizado) > s.updated) s.updated = String(r.actualizado);
+  });
+  return summary;
+}
+
+/**
+ * Añade contactos a una lista. Un correo aparece una sola vez por lista: si ya
+ * existe se actualizan sus campos (los valores no vacíos del archivo nuevo mandan).
+ */
+function listUpdate_(p) {
+  if (!LISTS[p.list]) throw new Error('Lista desconocida.');
+  if (!Array.isArray(p.contacts) || !p.contacts.length) throw new Error('El archivo no contiene contactos.');
+  if (p.contacts.length > 5000) throw new Error('Máximo 5000 contactos por actualización.');
+  return locked_(function () {
+    const ss = spreadsheet_();
+    const sh = ss.getSheetByName('Contactos');
+    const values = sh.getDataRange().getValues();
+    const index = {};
+    for (let i = 1; i < values.length; i++) {
+      if (values[i][0] === p.list) index[normalize_(values[i][1])] = i;
+    }
+    const now = new Date().toISOString();
+    const seen = {};
+    const added = [];
+    const changed = {};
+    let invalid = 0, duplicates = 0, unchanged = 0;
+    p.contacts.forEach(function (c) {
+      const email = normalize_(c && c.email);
+      if (!EMAIL_RE.test(email)) { invalid++; return; }
+      if (seen[email]) { duplicates++; return; }
+      seen[email] = true;
+      const fields = cleanFields_(c.fields);
+      if (Object.prototype.hasOwnProperty.call(index, email)) {
+        const i = index[email];
+        let old = {};
+        try { old = JSON.parse(values[i][2] || '{}'); } catch (e) {}
+        const merged = Object.assign({}, old);
+        Object.keys(fields).forEach(function (k) { if (fields[k] !== '') merged[k] = fields[k]; });
+        const json = JSON.stringify(cleanFields_(merged));
+        if (json === values[i][2]) { unchanged++; return; }
+        values[i][2] = json;
+        values[i][4] = now;
+        changed[i] = true;
+      } else {
+        added.push([p.list, email, JSON.stringify(fields), now, now]);
+      }
+    });
+    Object.keys(changed).forEach(function (i) {
+      sh.getRange(Number(i) + 1, 1, 1, CONTACT_HEADERS.length).setValues([values[i]]);
+    });
+    if (added.length) {
+      sh.getRange(sh.getLastRow() + 1, 1, added.length, CONTACT_HEADERS.length).setNumberFormat('@').setValues(added);
+    }
+    return {
+      list: p.list, added: added.length, updated: Object.keys(changed).length, unchanged: unchanged,
+      invalid: invalid, duplicates: duplicates, lists: listsSummary_(ss)
+    };
+  });
+}
+
+/** Quita un correo de una lista (o de todas si list = '*'). */
+function listRemove_(p) {
+  const email = normalize_(p.email);
+  if (!EMAIL_RE.test(email)) throw new Error('Dirección no válida.');
+  if (p.list !== '*' && !LISTS[p.list]) throw new Error('Lista desconocida.');
+  return locked_(function () {
+    const ss = spreadsheet_();
+    const sh = ss.getSheetByName('Contactos');
+    const values = sh.getDataRange().getValues();
+    let removed = 0;
+    for (let i = values.length - 1; i >= 1; i--) {
+      if ((p.list === '*' || values[i][0] === p.list) && normalize_(values[i][1]) === email) {
+        sh.deleteRow(i + 1);
+        removed++;
+      }
+    }
+    if (!removed) throw new Error('Ese correo no está en la lista.');
+    return { removed: removed, lists: listsSummary_(ss) };
+  });
+}
+
+/* =====================================================================
+   Envío paulatino (disparador cada 5 minutos)
+   ===================================================================== */
+
+function ensureTrigger_() {
+  const exists = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'procesarCola'; });
+  if (!exists) ScriptApp.newTrigger('procesarCola').timeBased().everyMinutes(TRIGGER_MINUTES).create();
+}
+
+function inWindow_(o) {
+  const hour = Number(Utilities.formatDate(new Date(), TZ, 'H'));
+  return hour >= o.windowStart && hour < o.windowEnd;
+}
+
+/** Correos a enviar en esta ejecución para repartir el cupo diario a lo largo de la franja. */
+function perRun_(o) {
+  const runs = Math.max(1, (o.windowEnd - o.windowStart) * 60 / TRIGGER_MINUTES);
+  return Math.min(8, Math.max(1, Math.ceil(o.dailyCap / runs)));
+}
+
+function isQuotaError_(err) {
+  return /too many times|quota|limit|l[ií]mite|rate|429|exceeded|superado/i.test(String(err && err.message || err));
+}
+
+/**
+ * Ejecuta el disparador. No mantiene el bloqueo durante las esperas entre correos,
+ * para que pausar o cancelar desde el Hub responda al momento; un indicador en
+ * caché evita dos ejecuciones simultáneas.
+ */
+function procesarCola() {
+  const cache = CacheService.getScriptCache();
+  if (cache.get('running')) return;
+  cache.put('running', '1', 360);
+  try {
+    runQueue_();
+  } finally {
+    cache.remove('running');
+  }
+}
+
+/** Ejecuta fn con el bloqueo del script tomado durante poco tiempo. */
+function locked_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/** Actualiza la campaña releyendo su estado actual (puede haber cambiado desde el Hub). */
+function updateCampaign_(ss, id, change) {
+  return locked_(function () {
+    const c = findCampaign_(ss, id);
+    change(c);
+    saveCampaign_(ss, c);
+    return c;
+  });
+}
+
+function runQueue_() {
+  const started = Date.now();
+  const ss = spreadsheet_();
+  const c = campaigns_(ss).filter(function (x) { return x.estado === 'enviando'; })[0];
+  if (!c) return;
+  const o = cleanOptions_(JSON.parse(c.opciones || '{}'));
+  if (!inWindow_(o) || quotaBlocked_()) return;
+  let budget = Math.min(perRun_(o), o.dailyCap - sentToday_());
+  if (o.engine === 'gmailapp') budget = Math.min(budget, MailApp.getRemainingDailyQuota());
+  if (budget <= 0) {
+    updateCampaign_(ss, c.id, function (x) {
+      x.nota = 'Límite diario alcanzado: continúa mañana a partir de las ' + o.windowStart + ':00.';
+    });
+    return;
+  }
+  const queue = ss.getSheetByName('Cola');
+  const values = queue.getDataRange().getValues();
+  const pending = [];
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0]) === String(c.id) && values[i][4] === 'pendiente') pending.push(i);
+  }
+  if (!pending.length) {
+    updateCampaign_(ss, c.id, function (x) {
+      if (x.estado === 'enviando') { x.estado = 'completada'; x.nota = 'Campaña terminada.'; }
+    });
+    return;
+  }
+  const template = { subject: c.asunto, text: c.texto, html: c.html };
+  let sent = 0;
+  let failed = 0;
+  let note = '';
+  for (let k = 0; k < pending.length && sent < budget; k++) {
+    if (k > 0) {
+      const wait = 1000 * (o.minDelay + Math.random() * (o.maxDelay - o.minDelay));
+      if (Date.now() - started + wait > MAX_RUN_MS) break;
+      Utilities.sleep(wait);
+    }
+    // Atiende pausas o cancelaciones hechas desde el Hub.
+    if (findCampaign_(ss, c.id).estado !== 'enviando') break;
+    const i = pending[k];
+    const row = values[i];
+    if (queue.getRange(i + 1, 5).getValue() !== 'pendiente') continue;
+    let vars = {};
+    try { vars = JSON.parse(row[3] || '{}'); } catch (e) {}
+    const msg = build_(template, vars);
+    try {
+      send_(o.engine, row[2], msg.subject, msg.text, msg.html, c.remitente);
+      locked_(function () { queue.getRange(i + 1, 5, 1, 4).setValues([['enviado', Number(row[5]) + 1, new Date().toISOString(), '']]); });
+      sent++;
+      addSentToday_(1);
+    } catch (err) {
+      if (isQuotaError_(err)) {
+        blockToday_();
+        note = 'Google ha limitado los envíos de hoy: continúa mañana. (' + String(err.message || err).slice(0, 150) + ')';
+        break;
+      }
+      const attempts = Number(row[5]) + 1;
+      const final = attempts >= MAX_ATTEMPTS;
+      locked_(function () {
+        queue.getRange(i + 1, 5, 1, 4).setValues([[final ? 'fallido' : 'pendiente', attempts, new Date().toISOString(),
+          String(err && err.message || err).slice(0, 300)]]);
+      });
+      if (final) failed++;
+    }
+  }
+  updateCampaign_(ss, c.id, function (x) {
+    x.enviados = Number(x.enviados) + sent;
+    x.fallidos = Number(x.fallidos) + failed;
+    if (sent) x.ultimoEnvio = new Date().toISOString();
+    x.nota = note;
+  });
+}
+
+/* =====================================================================
+   Composición y envío
+   ===================================================================== */
+
+function escapeHtml_(s) {
+  return String(s).replace(/[&<>"']/g, function (ch) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+  });
+}
+
+function fill_(template, vars, escape) {
+  return String(template || '').replace(/\{\{\s*([^{}]+?)\s*\}\}/g, function (all, key) {
+    if (!Object.prototype.hasOwnProperty.call(vars, key)) return '';
+    return escape ? escapeHtml_(vars[key]) : String(vars[key]);
+  });
+}
+
+function build_(t, vars) {
+  return {
+    subject: fill_(t.subject, vars, false).replace(/[\r\n]+/g, ' ').trim(),
+    text: fill_(t.text, vars, false),
+    html: t.html ? fill_(t.html, vars, true) : ''
+  };
+}
+
+function send_(engine, to, subject, text, html, fromName) {
+  if (engine === 'gmailapi') return sendApi_(to, subject, text, html, fromName);
+  const options = { from: ALIAS, name: fromName, replyTo: ALIAS };
+  if (html) options.htmlBody = html;
+  GmailApp.sendEmail(to, subject, text, options);
+}
+
+function b64Lines_(s) {
+  return Utilities.base64Encode(s, Utilities.Charset.UTF_8).replace(/.{76}/g, '$&\r\n');
+}
+
+function encodeWord_(s) { return '=?UTF-8?B?' + Utilities.base64Encode(s, Utilities.Charset.UTF_8) + '?='; }
+
+function sendApi_(to, subject, text, html, fromName) {
+  const boundary = 'ssg_' + Utilities.getUuid().replace(/-/g, '');
+  const headers = [
+    'From: ' + encodeWord_(fromName) + ' <' + ALIAS + '>',
+    'To: ' + to,
+    'Reply-To: ' + ALIAS,
+    'Subject: ' + encodeWord_(subject),
+    'List-Unsubscribe: <mailto:' + ALIAS + '?subject=BAJA>',
+    'MIME-Version: 1.0'
+  ];
+  let body;
+  if (html) {
+    headers.push('Content-Type: multipart/alternative; boundary="' + boundary + '"');
+    body = ['--' + boundary, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', b64Lines_(text),
+      '--' + boundary, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', b64Lines_(html),
+      '--' + boundary + '--', ''].join('\r\n');
+  } else {
+    headers.push('Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64');
+    body = b64Lines_(text);
+  }
+  const raw = Utilities.base64EncodeWebSafe(headers.join('\r\n') + '\r\n\r\n' + body, Utilities.Charset.UTF_8);
+  Gmail.Users.Messages.send({ raw: raw }, 'me');
+}

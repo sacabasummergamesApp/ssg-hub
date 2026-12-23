@@ -108,6 +108,33 @@ Al cerrar la sección se vacían la tabla y la clave del reporte en memoria, y s
 cancelan sus consultas. La opción de recordar la clave mantiene su comportamiento
 anterior. Usa una clave larga: el archivo cifrado y su historial son públicos.
 
+## Envío de correos
+
+La sección **Envío de correos** también está dentro de **Organización**. Envía
+correos desde `info@sacabasummergames.com` a las listas **Atletas**,
+**Colaboradores** y **Staff**, uno a uno y de forma paulatina para evitar que se
+consideren spam.
+
+- **Listas de contactos → Actualizar lista**: carga un Excel (.xlsx) o un CSV,
+  elige la lista y la columna de los correos. Los correos nuevos se añaden; los
+  que ya estaban no se duplican y se actualizan sus datos. Se puede repetir tantas
+  veces como haga falta. Los correos no válidos y los repetidos se descartan.
+- **Nueva campaña**: elige una o varias listas, escribe el asunto y el texto,
+  revisa la vista previa, envíate una prueba y lanza el envío. Si un correo está
+  en varias listas, se envía una sola vez. El texto admite campos del Excel como
+  `{{Nombre}}`.
+- El estado muestra el progreso y permite **pausar**, **reanudar**, **cancelar** y
+  **reintentar fallidos**.
+
+El Excel se lee en el navegador. Las listas y el registro se guardan en una hoja
+de cálculo privada de la cuenta de Gmail, nunca en este repositorio. El envío lo
+hace un servicio de Google Apps Script independiente: código e instrucciones de
+instalación en [`apps-script/correos/`](apps-script/correos/LEEME.md). El servicio
+solo acepta órdenes firmadas con una clave derivada de la clave de Organización.
+
+La cuenta gratuita de Gmail limita el método estándar a unos 100 destinatarios al
+día. El método «API de Gmail» suele permitir unos 400.
+
 No publiques cookies de Wodbuster, claves, perfiles de navegador ni bases de
 datos en este repositorio. La clave del monitor se configura localmente con
 `Configurar_hub.cmd` y se guarda cifrada con DPAPI para el usuario de Windows.
