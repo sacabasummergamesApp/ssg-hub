@@ -26,11 +26,11 @@ Ningún dato personal se publica en este repositorio.
    - Propiedad: `MAIL_SECRET`
    - Valor: el texto copiado en el paso anterior.
 6. En el **Editor**, elige la función `instalar` en el desplegable y pulsa
-   **Ejecutar**. Google pedirá permisos para Gmail, Hojas de cálculo y
+   **Ejecutar**. Google pedirá permisos para Gmail, Hojas de cálculo, Drive y
    disparadores. Si aparece «Google no ha verificado esta aplicación», pulsa
    **Configuración avanzada → Ir a SSG Hub · Correos**: la aplicación es tuya.
-   En el **Registro de ejecución** deben aparecer el alias verificado y el
-   enlace a la hoja de control.
+   En el **Registro de ejecución** deben aparecer el alias verificado y los
+   enlaces a la hoja de control y a la carpeta de imágenes.
 7. **Implementar → Nueva implementación**, tipo **Aplicación web**:
    - Ejecutar como: **Yo (sacabasummergames@gmail.com)**
    - Quién tiene acceso: **Cualquier usuario**
@@ -47,6 +47,19 @@ rechaza cualquier orden que no esté firmada con la clave de Organización.
 
 Pega el código nuevo y ve a **Implementar → Gestionar implementaciones → Editar
 (lápiz) → Versión: Nueva versión → Implementar**. Así la URL no cambia.
+
+Si el código nuevo usa algún servicio de Google que antes no usaba (por ejemplo,
+Drive para las imágenes), ejecuta antes `instalar` desde el editor para aceptar
+el permiso nuevo. Si no, el Hub mostrará un error de autorización.
+
+## Pie de correo e imágenes
+
+- El pie común se guarda en la propiedad del script `FOOTER` y se edita desde
+  **Envío de correos → Pie de correo**.
+- Las imágenes que se suben desde el Hub se reducen a 1200 px de ancho y se
+  guardan en la carpeta de Drive **SSG Hub · Imágenes de correo**, compartidas
+  como «Cualquier persona con el enlace». No subas fotos privadas ni documentos.
+  Si borras una imagen de la carpeta, dejará de verse en los correos ya enviados.
 
 ## Cómo envía
 

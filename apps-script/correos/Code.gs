@@ -26,6 +26,10 @@ const OPT_OUT_HEADERS = ['email', 'fecha', 'motivo'];
 const CONTACT_HEADERS = ['lista', 'email', 'campos', 'alta', 'actualizado'];
 const LISTS = { atletas: 'Atletas', colaboradores: 'Colaboradores', staff: 'Staff' };
 const MAX_FIELDS = 30;
+const MAX_FOOTER = 20000;
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' };
+const IMAGE_FOLDER = 'SSG Hub · Imágenes de correo';
 
 /* =====================================================================
    Funciones para ejecutar a mano desde el editor
@@ -42,6 +46,7 @@ function instalar() {
   const secret = PropertiesService.getScriptProperties().getProperty('MAIL_SECRET');
   Logger.log('Alias verificado: ' + ALIAS);
   Logger.log('Hoja de control: ' + ss.getUrl());
+  Logger.log('Carpeta de imágenes: ' + imageFolder_().getUrl());
   Logger.log('Cupo restante hoy (método estándar): ' + MailApp.getRemainingDailyQuota());
   Logger.log(secret ? 'Clave MAIL_SECRET configurada.' : 'FALTA la propiedad MAIL_SECRET (ver LEEME.md).');
 }
@@ -71,7 +76,8 @@ function doPost(e) {
       pause: function (p) { return setState_(p.campaignId, ['enviando'], 'pausada'); },
       resume: function (p) { return setState_(p.campaignId, ['pausada'], 'enviando'); },
       cancel: cancel_, retry: retryFailed_,
-      listUpdate: listUpdate_, listRemove: listRemove_
+      listUpdate: listUpdate_, listRemove: listRemove_,
+      footerSave: footerSave_, imageUpload: imageUpload_
     };
     const handler = handlers[message.action];
     if (!handler) throw new Error('Acción desconocida.');
@@ -353,7 +359,7 @@ function status_() {
   return {
     alias: ALIAS, aliasOk: aliasOk, sheetUrl: ss.getUrl(), now: new Date().toISOString(),
     sentToday: sentToday_(), quotaStandard: MailApp.getRemainingDailyQuota(), blockedToday: quotaBlocked_(),
-    lists: listsSummary_(ss),
+    lists: listsSummary_(ss), footer: footer_(),
     triggerActive: ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'procesarCola'; }),
     current: detail,
     recent: recent.map(function (c) {
@@ -481,6 +487,48 @@ function listRemove_(p) {
     if (!removed) throw new Error('Ese correo no está en la lista.');
     return { removed: removed, lists: listsSummary_(ss) };
   });
+}
+
+/* =====================================================================
+   Pie de correo común e imágenes
+   ===================================================================== */
+
+function footer_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('FOOTER') || 'null') || { text: '', isHtml: false }; }
+  catch (e) { return { text: '', isHtml: false }; }
+}
+
+function footerSave_(p) {
+  const text = String(p.text || '');
+  if (text.length > MAX_FOOTER) throw new Error('El pie de correo es demasiado largo.');
+  const footer = { text: text, isHtml: !!p.isHtml, updated: new Date().toISOString() };
+  PropertiesService.getScriptProperties().setProperty('FOOTER', JSON.stringify(footer));
+  return { footer: footer };
+}
+
+function imageFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('IMAGE_FOLDER_ID');
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (e) {}
+  }
+  const folder = DriveApp.createFolder(IMAGE_FOLDER);
+  props.setProperty('IMAGE_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+function imageUpload_(p) {
+  const ext = IMAGE_TYPES[p.mime];
+  if (!ext) throw new Error('Formato de imagen no admitido (usa JPG, PNG, GIF o WebP).');
+  let bytes;
+  try { bytes = Utilities.base64Decode(String(p.data || '')); } catch (e) { throw new Error('La imagen no es válida.'); }
+  if (!bytes.length) throw new Error('La imagen está vacía.');
+  if (bytes.length > MAX_IMAGE_BYTES) throw new Error('La imagen pesa demasiado (máximo 3 MB).');
+  const base = String(p.name || 'imagen').replace(/\.[^.]*$/, '').replace(/[^\w\- áéíóúñÁÉÍÓÚÑ]/g, '').trim().slice(0, 60) || 'imagen';
+  const name = Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmmss') + ' ' + base + '.' + ext;
+  const file = imageFolder_().createFile(Utilities.newBlob(bytes, p.mime, name));
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  return { id: file.getId(), name: name, url: 'https://lh3.googleusercontent.com/d/' + file.getId() };
 }
 
 /* =====================================================================

@@ -123,6 +123,10 @@ consideren spam.
   revisa la vista previa, envíate una prueba y lanza el envío. Si un correo está
   en varias listas, se envía una sola vez. El texto admite campos del Excel como
   `{{Nombre}}`.
+- **Imágenes y pie de correo**: los botones «Subir imagen» e «Imagen desde
+  enlace» insertan una foto en el texto (las subidas se guardan en una carpeta de
+  Drive de la cuenta, compartida por enlace). **Pie de correo** guarda una firma
+  común que se añade al final de cada campaña.
 - El estado muestra el progreso y permite **pausar**, **reanudar**, **cancelar** y
   **reintentar fallidos**.
 

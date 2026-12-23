@@ -70,12 +70,25 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
     });
   }
+  /* Imágenes en el texto: una línea [imagen: https://…] se convierte en la foto. */
+  const IMG_RE = /\[imagen:\s*(https:\/\/[^\s\]]+)\s*\]/gi;
+  function imgTag(url) {
+    return '<img src="' + escapeHtml(url) + '" alt="" style="display:block;max-width:100%;height:auto;border:0;margin:8px 0">';
+  }
   function textToHtml(text) {
-    const linked = escapeHtml(text).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, function (u) {
+    const urls = [];
+    const marked = String(text).replace(IMG_RE, function (all, url) { urls.push(url); return '\u0000' + (urls.length - 1) + '\u0000'; });
+    const linked = escapeHtml(marked).replace(/https?:\/\/[^\s<\u0000]+[^\s<\u0000.,;:!?)]/g, function (u) {
       return '<a href="' + u + '">' + u + '</a>';
-    });
+    }).replace(/\u0000(\d+)\u0000/g, function (all, i) { return imgTag(urls[Number(i)]); });
     return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#14213d">' +
       linked.split(/\n{2,}/).map(function (p) { return '<p>' + p.replace(/\n/g, '<br>') + '</p>'; }).join('') + '</div>';
+  }
+  function stripImages(text) {
+    return String(text).replace(IMG_RE, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  function composePart(body, isHtml) {
+    return { text: isHtml ? htmlToText(body) : stripImages(body), html: isHtml ? body : textToHtml(body) };
   }
   function htmlToText(html) {
     const doc = new DOMParser().parseFromString(
@@ -136,8 +149,11 @@
     '<label class="mail-label">Nombre del remitente<input type="text" id="mail-from" maxlength="80"></label>' +
     '<label class="mail-label">Asunto<input type="text" id="mail-subject" maxlength="250"></label>' +
     '<label class="mail-label">Texto del correo<textarea id="mail-body" rows="10" placeholder="Hola {{Nombre}},&#10;&#10;…"></textarea></label>' +
+    '<div class="mail-actions"><button type="button" class="btn" id="mail-img-upload">Subir imagen</button>' +
+    '<button type="button" class="btn" id="mail-img-link">Imagen desde enlace</button></div>' +
     '<p class="sub" id="mail-fields"></p>' +
     '<label class="remember"><input type="checkbox" id="mail-is-html"> El texto es HTML</label>' +
+    '<label class="remember"><input type="checkbox" id="mail-use-footer" checked> <span id="mail-use-footer-label">Añadir el pie de correo</span></label>' +
     '<label class="remember"><input type="checkbox" id="mail-optout" checked> Añadir al final cómo darse de baja</label>' +
     '<p id="mail-unknown" class="err" hidden></p>' +
     '<h3>3. Ritmo de envío</h3>' +
@@ -160,6 +176,18 @@
     '<button type="button" class="btn mail-wide" id="mail-launch" disabled>Iniciar envío</button>' +
     '<p id="mail-msg" class="note" role="status" hidden></p>' +
     '</details>' +
+    '<details class="mail-details" id="mail-footer-panel"><summary>Pie de correo</summary>' +
+    '<p class="sub">Firma común que se añade al final de los correos (logo, web, redes…). La comparte todo el equipo. ' +
+    'Para poner una foto o el logo, usa los botones: queda una línea <code>[imagen: …]</code> que se verá como la imagen.</p>' +
+    '<label class="mail-label">Texto del pie<textarea id="mail-footer" rows="6" placeholder="Organización Sacaba Summer Games&#10;https://app.sacabasummergames.com/"></textarea></label>' +
+    '<div class="mail-actions"><button type="button" class="btn" id="mail-footer-img-upload">Subir imagen</button>' +
+    '<button type="button" class="btn" id="mail-footer-img-link">Imagen desde enlace</button></div>' +
+    '<label class="remember"><input type="checkbox" id="mail-footer-html"> El pie es HTML</label>' +
+    '<div id="mail-footer-preview"></div>' +
+    '<button type="button" class="btn mail-wide" id="mail-footer-save" disabled>Guardar pie de correo</button>' +
+    '<p id="mail-footer-msg" class="note" role="status" hidden></p>' +
+    '</details>' +
+    '<input type="file" id="mail-img-file" accept="image/jpeg,image/png,image/gif,image/webp" hidden>' +
     '<details class="mail-details"><summary>Configuración del servicio</summary>' +
     '<p class="sub">URL del despliegue de Apps Script (termina en /exec). Se guarda solo en este dispositivo.</p>' +
     '<div class="lock"><input type="url" id="mail-url" placeholder="https://script.google.com/macros/s/…/exec" aria-label="URL del servicio">' +
@@ -182,6 +210,8 @@
     let lists = null;    // resumen del servicio: { atletas: {name, count, fields, sample}, … }
     let busy = false;
     let lastNote = '';
+    let footer = { text: '', isHtml: false };   // pie guardado en el servicio
+    let imageTarget = null;                     // { area, htmlBox, msg } donde se inserta la imagen
 
     Object.keys(ENGINES).forEach(function (k) {
       const o = document.createElement('option');
@@ -233,7 +263,10 @@
       ['mail-add-email', 'mail-add-name', 'mail-add-surname'].forEach(function (id) { $(id).value = ''; });
       Object.keys(LIST_NAMES).forEach(function (k) { $('mail-pick-' + k).checked = false; });
       $('mail-from').value = FROM_NAME; $('mail-subject').value = ''; $('mail-body').value = '';
-      $('mail-is-html').checked = false; $('mail-optout').checked = true;
+      $('mail-is-html').checked = false; $('mail-optout').checked = true; $('mail-use-footer').checked = true;
+      footer = { text: '', isHtml: false };
+      $('mail-footer').value = ''; $('mail-footer-html').checked = false; note('mail-footer-msg', '');
+      setFooter(footer);
       $('mail-engine').value = 'gmailapp'; $('mail-cap').value = ENGINES.gmailapp.cap;
       $('mail-confirm').checked = false; message('');
       $('mail-secret').hidden = true; $('mail-secret').value = '';
@@ -448,10 +481,14 @@
     }
 
     function template() {
-      const isHtml = $('mail-is-html').checked;
-      const body = $('mail-body').value;
-      let text = isHtml ? htmlToText(body) : body;
-      let html = isHtml ? body : textToHtml(body);
+      const main = composePart($('mail-body').value, $('mail-is-html').checked);
+      let text = main.text;
+      let html = main.html;
+      if (useFooter()) {
+        const f = composePart(footer.text, footer.isHtml);
+        if (f.text) text += '\n\n--\n' + f.text;
+        html += '<div style="margin-top:24px;padding-top:12px;border-top:1px solid #dde3ee">' + f.html + '</div>';
+      }
       if ($('mail-optout').checked) {
         text += '\n\n—\n' + OPT_OUT_TEXT;
         html += '<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#5b6b86;margin-top:24px">' + escapeHtml(OPT_OUT_TEXT) + '</p>';
@@ -459,7 +496,132 @@
       return { subject: $('mail-subject').value.trim(), text: text, html: html };
     }
 
-    function usedFields() { return placeholders($('mail-subject').value + '\n' + $('mail-body').value); }
+    function useFooter() { return $('mail-use-footer').checked && !!footer.text.trim(); }
+    function usedFields() {
+      return placeholders($('mail-subject').value + '\n' + $('mail-body').value + (useFooter() ? '\n' + footer.text : ''));
+    }
+
+    /* ----- Pie de correo ----- */
+    function setFooter(f) {
+      footer = { text: String((f && f.text) || ''), isHtml: !!(f && f.isHtml) };
+      const has = !!footer.text.trim();
+      $('mail-use-footer').disabled = !has;
+      $('mail-use-footer-label').textContent = has ? 'Añadir el pie de correo' : 'Añadir el pie de correo (todavía no hay pie: créalo en «Pie de correo»)';
+      if (!footerDirty()) { $('mail-footer').value = footer.text; $('mail-footer-html').checked = footer.isHtml; }
+      updateFooter();
+      update();
+    }
+    function footerDirty() {
+      return $('mail-footer').value !== footer.text || $('mail-footer-html').checked !== footer.isHtml;
+    }
+    function updateFooter() {
+      const box = $('mail-footer-preview');
+      box.replaceChildren();
+      const value = $('mail-footer').value;
+      if (value.trim()) {
+        const frame = document.createElement('iframe');
+        frame.className = 'mail-frame mail-frame-small';
+        frame.setAttribute('sandbox', '');
+        frame.title = 'Vista previa del pie';
+        frame.srcdoc = '<!doctype html><meta charset="utf-8"><body style="margin:12px;background:#fff">' +
+          fill(composePart(value, $('mail-footer-html').checked).html, sampleVars(), true) + '</body>';
+        box.appendChild(frame);
+      }
+      $('mail-footer-save').disabled = !pass || busy || !footerDirty();
+      $('mail-footer-img-upload').disabled = $('mail-footer-img-link').disabled = busy || !pass;
+    }
+    async function saveFooter() {
+      const v = version;
+      $('mail-footer-save').disabled = true;
+      note('mail-footer-msg', 'Guardando…');
+      try {
+        const r = await call(pass, 'footerSave', { text: $('mail-footer').value, isHtml: $('mail-footer-html').checked });
+        if (v !== version) return;
+        setFooter(r.footer);
+        note('mail-footer-msg', r.footer.text.trim() ? 'Pie de correo guardado. Se usará en las próximas campañas.' : 'Pie de correo borrado.');
+      } catch (e) {
+        if (v === version) { note('mail-footer-msg', e.message, true); updateFooter(); }
+      }
+    }
+
+    /* ----- Imágenes ----- */
+    function insertAtCursor(area, snippet) {
+      const start = area.selectionStart == null ? area.value.length : area.selectionStart;
+      const end = area.selectionEnd == null ? start : area.selectionEnd;
+      const before = area.value.slice(0, start);
+      const after = area.value.slice(end);
+      const pre = before && !/\n$/.test(before) ? '\n' : '';
+      const post = after && !/^\n/.test(after) ? '\n' : '';
+      area.value = before + pre + snippet + post + after;
+      const pos = (before + pre + snippet).length;
+      area.focus();
+      area.setSelectionRange(pos, pos);
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    function insertImage(target, url) {
+      insertAtCursor(target.area, target.htmlBox.checked ? imgTag(url) : '[imagen: ' + url + ']');
+    }
+    function imageFromLink(target) {
+      const url = (prompt('Pega el enlace de la imagen (debe empezar por https://):') || '').trim();
+      if (!url) return;
+      if (!/^https:\/\/[^\s\]"'<>]+$/.test(url)) { note(target.msg, 'El enlace debe empezar por https:// y no llevar espacios.', true); return; }
+      insertImage(target, url);
+      note(target.msg, 'Imagen insertada. Revisa la vista previa.');
+    }
+    function pickImage(target) { imageTarget = target; $('mail-img-file').value = ''; $('mail-img-file').click(); }
+
+    /* Reduce la foto a 1200 px de ancho como máximo para que el correo pese poco. */
+    async function prepareImage(file) {
+      if (!/^image\/(jpeg|png|gif|webp)$/.test(file.type)) throw new Error('Formato no admitido. Usa una foto JPG, PNG, GIF o WebP.');
+      if (file.type === 'image/gif') {
+        if (file.size > 3 * 1024 * 1024) throw new Error('El GIF pesa demasiado (máximo 3 MB).');
+        return { blob: file, mime: file.type };
+      }
+      let bitmap;
+      try { bitmap = await createImageBitmap(file); } catch (e) { throw new Error('No se pudo leer la imagen.'); }
+      const scale = Math.min(1, 1200 / bitmap.width);
+      if (scale === 1 && file.size <= 400 * 1024) { bitmap.close && bitmap.close(); return { blob: file, mime: file.type }; }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      const ctx = canvas.getContext('2d');
+      const keepPng = file.type === 'image/png' && file.size <= 1024 * 1024;
+      if (!keepPng) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close && bitmap.close();
+      const mime = keepPng ? 'image/png' : 'image/jpeg';
+      const blob = await new Promise(function (resolve) { canvas.toBlob(resolve, mime, 0.85); });
+      if (!blob) throw new Error('No se pudo preparar la imagen.');
+      if (blob.size > 3 * 1024 * 1024) throw new Error('La imagen pesa demasiado incluso reducida (máximo 3 MB).');
+      return { blob: blob, mime: mime };
+    }
+    function toBase64(blob) {
+      return new Promise(function (resolve, reject) {
+        const reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result).split(',')[1] || ''); };
+        reader.onerror = function () { reject(new Error('No se pudo leer la imagen.')); };
+        reader.readAsDataURL(blob);
+      });
+    }
+    async function uploadImage() {
+      const file = $('mail-img-file').files[0];
+      const target = imageTarget;
+      if (!file || !target) return;
+      const v = version;
+      busy = true; update(); updateFooter();
+      note(target.msg, 'Subiendo ' + file.name + '…');
+      try {
+        const img = await prepareImage(file);
+        const r = await call(pass, 'imageUpload', { name: file.name, mime: img.mime, data: await toBase64(img.blob) });
+        if (v !== version) return;
+        insertImage(target, r.url);
+        note(target.msg, 'Imagen subida e insertada. Revisa la vista previa.');
+      } catch (e) {
+        if (v === version) note(target.msg, e.message, true);
+      } finally {
+        if (v === version) { busy = false; update(); updateFooter(); }
+      }
+    }
 
     function options() {
       return {
@@ -533,6 +695,7 @@
       $('mail-launch').textContent = total ? 'Iniciar envío (hasta ' + total + ' destinatarios)' : 'Iniciar envío';
       $('mail-launch').disabled = busy || !pass || blocking.length > 0 || !$('mail-confirm').checked;
       $('mail-test').disabled = busy || !pass || !$('mail-subject').value.trim() || !$('mail-body').value.trim();
+      $('mail-img-upload').disabled = $('mail-img-link').disabled = busy || !pass;
     }
 
     async function sendTest() {
@@ -654,6 +817,7 @@
       n.id = 'mail-status-note';
       n.hidden = !lastNote;
       setLists(s.lists);
+      setFooter(s.footer);
     }
 
     async function act(action, id, ask) {
@@ -713,6 +877,17 @@
     $('mail-upload').addEventListener('click', sendUpload);
     $('mail-remove').addEventListener('click', removeContact);
     $('mail-add').addEventListener('click', addContact);
+    const bodyTarget = { area: $('mail-body'), htmlBox: $('mail-is-html'), msg: 'mail-msg' };
+    const footerTarget = { area: $('mail-footer'), htmlBox: $('mail-footer-html'), msg: 'mail-footer-msg' };
+    $('mail-img-upload').addEventListener('click', function () { pickImage(bodyTarget); });
+    $('mail-img-link').addEventListener('click', function () { imageFromLink(bodyTarget); });
+    $('mail-footer-img-upload').addEventListener('click', function () { pickImage(footerTarget); });
+    $('mail-footer-img-link').addEventListener('click', function () { imageFromLink(footerTarget); });
+    $('mail-img-file').addEventListener('change', uploadImage);
+    $('mail-footer').addEventListener('input', updateFooter);
+    $('mail-footer-html').addEventListener('change', updateFooter);
+    $('mail-footer-save').addEventListener('click', saveFooter);
+    $('mail-use-footer').addEventListener('change', update);
     ['mail-add-email', 'mail-add-name', 'mail-add-surname'].forEach(function (id) {
       $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addContact(); } });
     });
@@ -753,13 +928,14 @@
         renderLists();
         $('mail-new').open = false;
         $('mail-lists-panel').open = false;
+        $('mail-footer-panel').open = false;
         $('mail-status').innerHTML = '';
       }
     };
   }
 
   globalThis.SSGMail = {
-    setup: setup, deriveSecret: deriveSecret, sign: sign, textToHtml: textToHtml, htmlToText: htmlToText,
+    setup: setup, deriveSecret: deriveSecret, sign: sign, textToHtml: textToHtml, htmlToText: htmlToText, stripImages: stripImages,
     placeholders: placeholders, fill: fill
   };
 }());
