@@ -7,7 +7,7 @@
 
   /* URL del despliegue de Apps Script (…/exec). Puede sobrescribirse desde
      "Configuración del servicio" en este dispositivo. */
-  const DEFAULT_URL = '';
+  const DEFAULT_URL = 'https://script.google.com/macros/s/AKfycbwx6miA-dyYTg6KywHPHEIWRxQFBFbGHbNod6bWrrAjgaEACJosTsc6Z_PDnu9Z7lpSMw/exec';
   const URL_STORE = 'ssg_mail_url';
   const ALIAS = 'info@sacabasummergames.com';
   const FROM_NAME = 'Sacaba Summer Games';
